@@ -1,11 +1,28 @@
 /* @ts-self-types="./motion_wasm.d.ts" */
 
 /**
- * @param {string} plan_json
  * @returns {number}
  */
-export function create(plan_json) {
-    const ptr0 = passStringToWasm0(plan_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+export function abi_version() {
+    const ret = wasm.abi_version();
+    return ret >>> 0;
+}
+
+/**
+ * @returns {number}
+ */
+export function binary_version() {
+    const ret = wasm.binary_version();
+    return ret >>> 0;
+}
+
+/**
+ * Validate, copy and compile a DHM2 descriptor; sample time zero; return a handle.
+ * @param {Uint8Array} bytes
+ * @returns {number}
+ */
+export function create(bytes) {
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.create(ptr0, len0);
     if (ret[2]) {
@@ -15,18 +32,21 @@ export function create(plan_json) {
 }
 
 /**
- * Additive binary-v1 creation. Uses the same validation, arena and sampling ABI.
- * @param {Uint8Array} bytes
- * @returns {number}
+ * `name:argCount` pairs in binary-code order. The host compares this with its own
+ * table before creating any plan, so the two definitions cannot drift unnoticed.
+ * @returns {string}
  */
-export function create_binary(bytes) {
-    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.create_binary(ptr0, len0);
-    if (ret[2]) {
-        throw takeFromExternrefTable0(ret[1]);
+export function easing_kinds() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.easing_kinds();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
-    return ret[0] >>> 0;
 }
 
 /**
@@ -37,6 +57,14 @@ export function free(handle) {
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
+}
+
+/**
+ * @returns {number}
+ */
+export function ir_version() {
+    const ret = wasm.ir_version();
+    return ret >>> 0;
 }
 
 /**
@@ -76,30 +104,9 @@ export function values_ptr(handle) {
     return ret[0] >>> 0;
 }
 
-/**
- * @returns {number}
- */
-export function version() {
-    const ret = wasm.version();
-    return ret >>> 0;
-}
-
-/**
- * The WebAssembly.Memory for this module instance, usable by web and Node glue.
- * @returns {any}
- */
-export function wasm_memory() {
-    const ret = wasm.wasm_memory();
-    return ret;
-}
-
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
-        __wbg___wbindgen_memory_edb3f01e3930bbf6: function() {
-            const ret = wasm.memory;
-            return ret;
-        },
         __wbindgen_cast_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
@@ -141,43 +148,6 @@ function passArray8ToWasm0(arg, malloc) {
     return ptr;
 }
 
-function passStringToWasm0(arg, malloc, realloc) {
-    if (realloc === undefined) {
-        const buf = cachedTextEncoder.encode(arg);
-        const ptr = malloc(buf.length, 1) >>> 0;
-        getUint8ArrayMemory0().subarray(ptr, ptr + buf.length).set(buf);
-        WASM_VECTOR_LEN = buf.length;
-        return ptr;
-    }
-
-    let len = arg.length;
-    let ptr = malloc(len, 1) >>> 0;
-
-    const mem = getUint8ArrayMemory0();
-
-    let offset = 0;
-
-    for (; offset < len; offset++) {
-        const code = arg.charCodeAt(offset);
-        if (code > 0x7F) break;
-        mem[ptr + offset] = code;
-    }
-    if (offset !== len) {
-        if (offset !== 0) {
-            arg = arg.slice(offset);
-        }
-        ptr = realloc(ptr, len, len = offset + arg.length * 3, 1) >>> 0;
-        const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
-        const ret = cachedTextEncoder.encodeInto(arg, view);
-
-        offset += ret.written;
-        ptr = realloc(ptr, len, offset, 1) >>> 0;
-    }
-
-    WASM_VECTOR_LEN = offset;
-    return ptr;
-}
-
 function takeFromExternrefTable0(idx) {
     const value = wasm.__wbindgen_externrefs.get(idx);
     wasm.__externref_table_dealloc(idx);
@@ -196,19 +166,6 @@ function decodeText(ptr, len) {
         numBytesDecoded = len;
     }
     return cachedTextDecoder.decode(getUint8ArrayMemory0().subarray(ptr, ptr + len));
-}
-
-const cachedTextEncoder = new TextEncoder();
-
-if (!('encodeInto' in cachedTextEncoder)) {
-    cachedTextEncoder.encodeInto = function (arg, view) {
-        const buf = cachedTextEncoder.encode(arg);
-        view.set(buf);
-        return {
-            read: arg.length,
-            written: buf.length
-        };
-    };
 }
 
 let WASM_VECTOR_LEN = 0;

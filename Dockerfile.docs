@@ -1,6 +1,8 @@
-FROM node:24-alpine AS build
+# Base images are pinned to a minor line: patch releases arrive on rebuild, a new minor is a deliberate edit.
+FROM node:24.20-alpine AS build
 WORKDIR /repo
-COPY package.json package-lock.json .npmrc tsconfig.json tsup.config.ts ./
+# `.npmrc*` so the build does not depend on the file existing.
+COPY package.json package-lock.json .npmrc* tsconfig.json tsup.config.ts ./
 RUN npm ci --ignore-scripts
 COPY src ./src
 COPY docs ./docs
@@ -11,4 +13,4 @@ FROM nginx:1.27-alpine AS serve
 COPY docs/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /repo/docs/dist /usr/share/nginx/html
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s CMD curl -fsS http://localhost:8080/ -o /dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s CMD curl -fsS http://127.0.0.1:8080/ -o /dev/null || exit 1

@@ -1,19 +1,20 @@
-/** Experimental opt-in compiled execution. Existing imports and clocks remain unchanged. */
+/**
+ * `@dhaakon/motion/compiled`: experimental, opt-in compiled execution of track groups.
+ *
+ * The whole entry is experimental: every export carries `@experimental`, and it may
+ * change in a minor release. The numeric plan format, the binary descriptor and the
+ * Wasm ABI behind it are internal and are not exported from here.
+ */
 export { compileTracks, createCompiledPlayer } from './backends/compiler';
 export type {
+  CompileDiagnostic,
+  CompiledEngine,
   CompiledPlan,
   CompiledPlayer,
   CompiledPlayerOptions,
   CompiledTrackInput,
-  CompileDiagnostic,
 } from './backends/compiler';
-export {
-  createJsEvaluator,
-  validateNumericPlan,
-  NUMERIC_IR_VERSION,
-  numericLimits,
-} from './backends/numeric';
-export type { NumericPlan, NumericTrack, NumericCurve, NumericEvaluator } from './backends/numeric';
-export { createWasmRuntime, loadWasmRuntime } from './backends/wasm';
-export type { WasmRuntime, MotionWasmBindings } from './backends/wasm';
-export { encodeNumericPlan, NUMERIC_BINARY_VERSION } from './backends/binary';
+export { loadWasmRuntime } from './backends/wasm';
+export type { WasmRuntime, WasmSource } from './backends/wasm';
+export { MotionWasmError } from './backends/errors';
+export type { MotionWasmErrorCode } from './backends/errors';

@@ -18,7 +18,9 @@ function makeOfflinePass() {
   );
   const transport = new Transport({ root: show, frameRate: 24, snap: true });
   const samples: string[] = [];
-  for (const info of frames(transport, { to: '48f' })) {
+  // Offline ranges are half-open: [0, 48f) is frames 0 to 47. `includeEnd` adds the frame at
+  // `to`, so the strip below can show the end state as its last still.
+  for (const info of frames(transport, { to: '48f', includeEnd: true })) {
     const v = value.get();
     samples.push(`${info.frame}:${v.x.toFixed(4)}:${v.energy.toFixed(4)}:${v.exposure.toFixed(4)}`);
   }
@@ -56,7 +58,7 @@ function OfflineRenderLab() {
       <div className="render-verdict">
         <span>EXPORT AUDIT / PASS {String(result.run).padStart(2, '0')}</span>
         <strong>{aHash === bHash ? 'STATE MATCH' : 'MISMATCH'}</strong>
-        <small>2 × {result.a.length} frames</small>
+        <small>2 × {result.a.length} samples · 48 frames + end state</small>
       </div>
       <div className="filmstrip">
         {thumbs.map(({ frame, x }) => (
@@ -101,12 +103,13 @@ const pass = () => {
     keyframes: [{ at: 0, value: 0 }, { at: '48f', value: 100 }]
   }));
   const samples: Array<[number, number]> = [];
-  for (const info of frames(show, { to: '48f' })) {
+  // [0, 48f) is 48 frames; includeEnd adds a still of the end state.
+  for (const info of frames(show, { to: '48f', includeEnd: true })) {
     samples.push([info.frame, x.get()]);
   }
   show.rootTransport?.dispose();
   return samples;
 };
 
-// 49 inclusive state samples from fresh timelines, not pixel hashes.
+// 49 state samples from fresh timelines, not pixel hashes.
 console.log(JSON.stringify(pass()) === JSON.stringify(pass()));`;

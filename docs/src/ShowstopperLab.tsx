@@ -21,7 +21,7 @@ const initialState = (): RuntimeState => ({
 });
 
 const showSheet: CueSheet = {
-  $schema: 'dhaakon-motion/cue-sheet/1',
+  $schema: 'dhaakon-motion/cue-sheet/2',
   name: 'STAGE 12 / IMPOSSIBLE TAKE', frameRate: 24,
   markers: [
     { name: 'STANDBY', at: '0f', color: '#2d62ff' },
@@ -61,7 +61,7 @@ const showSheet: CueSheet = {
     },
     {
       type: 'timeline', name: 'GRAPHICS + SOUND', at: '18f', items: [
-        { type: 'tween', name: 'title-in', target: 'overlay', at: '0f', from: 0, to: 1, delay: '6f', duration: '24f', repeat: 1, repeatDelay: '54f', yoyo: true, easing: 'dhaakon' },
+        { type: 'tween', name: 'title-in', target: 'overlay', at: '0f', from: 0, to: 1, delay: '6f', duration: '24f', repeat: 1, repeatDelay: '54f', direction: 'alternate', easing: 'dhaakon' },
         { type: 'track', name: 'audio-envelope', target: 'audio', at: '0f', keyframes: [
           { at: '0f', value: 0 }, { at: '12f', value: .15 }, { at: '54f', value: .92 }, { at: '114f', value: 0 },
         ] },

@@ -17,15 +17,26 @@ function finiteParameter(value: number, name: string) {
 }
 
 export function cubicBezier(x1: number, y1: number, x2: number, y2: number): EasingFunction {
-  for (const [name, value] of Object.entries({ x1, y1, x2, y2 })) finiteParameter(value, `cubicBezier ${name}`);
-  const sample = (a: number, b: number, t: number) => 3 * a * (1 - t) ** 2 * t + 3 * b * (1 - t) * t ** 2 + t ** 3;
+  for (const [name, value] of Object.entries({ x1, y1, x2, y2 }))
+    finiteParameter(value, `cubicBezier ${name}`);
+  // As in CSS: outside 0..1 the curve is not a function of time and cannot be solved for it.
+  if (x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1)
+    throw new Error('cubicBezier x1 and x2 must be between 0 and 1');
+  // Multiplication chains, in this order, so the Rust kernel computes the same bits.
+  const sample = (a: number, b: number, t: number) => {
+    const u = 1 - t;
+    return 3 * a * (u * u) * t + 3 * b * u * (t * t) + t * t * t;
+  };
   const fn: EasingFunction = (progress) => {
     const x = clamp(progress);
-    let low = 0; let high = 1; let t = x;
+    let low = 0;
+    let high = 1;
+    let t = x;
     for (let i = 0; i < 12; i += 1) {
       const estimate = sample(x1, x2, t);
       if (Math.abs(estimate - x) < 0.0001) break;
-      if (estimate < x) low = t; else high = t;
+      if (estimate < x) low = t;
+      else high = t;
       t = (low + high) / 2;
     }
     return sample(y1, y2, t);
@@ -34,19 +45,41 @@ export function cubicBezier(x1: number, y1: number, x2: number, y2: number): Eas
   return fn;
 }
 
-export interface SpringOptions { stiffness?: number; damping?: number; mass?: number; }
+export interface SpringOptions {
+  stiffness?: number;
+  damping?: number;
+  mass?: number;
+}
 export function spring(options: SpringOptions = {}): EasingFunction {
-  if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('spring options must be an object');
+  if (!options || typeof options !== 'object' || Array.isArray(options))
+    throw new Error('spring options must be an object');
   const { stiffness = 170, damping = 26, mass = 1 } = options;
-  for (const [name, value] of Object.entries({ stiffness, damping, mass })) finiteParameter(value, `spring ${name}`);
-  if (stiffness <= 0 || mass <= 0 || damping < 0) throw new Error('spring needs positive stiffness/mass and nonnegative damping');
+  for (const [name, value] of Object.entries({ stiffness, damping, mass }))
+    finiteParameter(value, `spring ${name}`);
+  if (stiffness <= 0 || mass <= 0 || damping < 0)
+    throw new Error('spring needs positive stiffness/mass and nonnegative damping');
   const omega = Math.sqrt(stiffness / mass);
   const ratio = damping / (2 * Math.sqrt(stiffness * mass));
   const duration = 1;
+  // Within this band the three closed forms agree to float precision; the critical one is the stable choice.
+  const CRITICAL_BAND = 1e-7;
   const response = (t: number) => {
-    if (ratio < 1) {
+    if (ratio < 1 - CRITICAL_BAND) {
       const damped = omega * Math.sqrt(1 - ratio * ratio);
-      return 1 - Math.exp(-ratio * omega * t) * (Math.cos(damped * t) + (ratio * omega / damped) * Math.sin(damped * t));
+      return (
+        1 -
+        Math.exp(-ratio * omega * t) *
+          (Math.cos(damped * t) + ((ratio * omega) / damped) * Math.sin(damped * t))
+      );
+    }
+    if (ratio > 1 + CRITICAL_BAND) {
+      // Overdamped: two real decay rates, the slower of which dominates the approach.
+      // The slow rate is written as a quotient: the difference it equals cancels to zero
+      // once the ratio is very large, and the easing would then never leave its start.
+      const root = Math.sqrt(ratio * ratio - 1);
+      const slow = -omega / (ratio + root);
+      const fast = -omega * (ratio + root);
+      return 1 - (fast * Math.exp(slow * t) - slow * Math.exp(fast * t)) / (fast - slow);
     }
     return 1 - Math.exp(-omega * t) * (1 + omega * t);
   };
@@ -56,32 +89,57 @@ export function spring(options: SpringOptions = {}): EasingFunction {
   return fn;
 }
 
-/** A stepped ("hold") easing: `count` discrete plateaus across the curve. */
+/** A stepped ("hold") easing: `count` discrete plateaus across the curve. As in CSS, `count` is a positive integer. */
 export function steps(count: number, position: 'start' | 'end' = 'end'): EasingFunction {
   finiteParameter(count, 'steps count');
-  if (position !== 'start' && position !== 'end') throw new Error('steps position must be "start" or "end"');
-  const n = Math.max(1, Math.round(count));
+  if (!Number.isInteger(count) || count < 1)
+    throw new Error(`steps count must be a positive integer; got ${count}`);
+  if (position !== 'start' && position !== 'end')
+    throw new Error('steps position must be "start" or "end"');
   const fn: EasingFunction = (t) => {
     const x = clamp(t);
-    const step = position === 'start' ? Math.ceil(x * n) : Math.floor(x * n);
-    return Math.min(1, Math.max(0, step / n));
+    const step = position === 'start' ? Math.ceil(x * count) : Math.floor(x * count);
+    return Math.min(1, Math.max(0, step / count));
   };
-  easingSource.set(fn, position === 'start' ? ['steps', n, 'start'] : ['steps', n]);
+  easingSource.set(fn, position === 'start' ? ['steps', count, 'start'] : ['steps', count]);
   return fn;
 }
 
 export const Easing = {
+  // Powers are written as multiplication chains, in this exact order, so every
+  // runtime (JavaScript, compiled JavaScript, Rust/Wasm) produces the same bits.
   linear: (t: number) => t,
   easeInQuad: (t: number) => t * t,
   easeOutQuad: (t: number) => t * (2 - t),
-  easeInOutQuad: (t: number) => t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2,
-  easeInCubic: (t: number) => t ** 3,
-  easeOutCubic: (t: number) => 1 - (1 - t) ** 3,
-  easeInOutCubic: (t: number) => t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2,
-  easeInQuart: (t: number) => t ** 4,
-  easeOutQuart: (t: number) => 1 - (1 - t) ** 4,
-  easeInOutQuart: (t: number) => t < 0.5 ? 8 * t ** 4 : 1 - (-2 * t + 2) ** 4 / 2,
-  easeOutBack: (t: number) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2,
+  easeInOutQuad: (t: number) => {
+    if (t < 0.5) return 2 * t * t;
+    const u = -2 * t + 2;
+    return 1 - (u * u) / 2;
+  },
+  easeInCubic: (t: number) => t * t * t,
+  easeOutCubic: (t: number) => {
+    const u = 1 - t;
+    return 1 - u * u * u;
+  },
+  easeInOutCubic: (t: number) => {
+    if (t < 0.5) return 4 * t * t * t;
+    const u = -2 * t + 2;
+    return 1 - (u * u * u) / 2;
+  },
+  easeInQuart: (t: number) => t * t * t * t,
+  easeOutQuart: (t: number) => {
+    const u = 1 - t;
+    return 1 - u * u * u * u;
+  },
+  easeInOutQuart: (t: number) => {
+    if (t < 0.5) return 8 * t * t * t * t;
+    const u = -2 * t + 2;
+    return 1 - (u * u * u * u) / 2;
+  },
+  easeOutBack: (t: number) => {
+    const u = t - 1;
+    return 1 + 2.70158 * u * u * u + 1.70158 * u * u;
+  },
   dhaakon: cubicBezier(0.16, 1, 0.3, 1),
 } satisfies Record<string, EasingFunction>;
 
@@ -111,9 +169,11 @@ export function resolveEasing(easing?: EasingFunction | EasingName | EasingInput
   }
   if (!Array.isArray(easing)) throw new Error('Easing must be a name, function, or tuple');
   const [kind, ...args] = easing;
-  if (kind === 'cubicBezier' && args.length === 4) return cubicBezier(...(args as [number, number, number, number]));
+  if (kind === 'cubicBezier' && args.length === 4)
+    return cubicBezier(...(args as [number, number, number, number]));
   if (kind === 'spring' && args.length <= 1) return spring(args[0] as SpringOptions | undefined);
-  if (kind === 'steps' && (args.length === 1 || args.length === 2)) return steps(args[0] as number, args[1] as 'start' | 'end' | undefined);
+  if (kind === 'steps' && (args.length === 1 || args.length === 2))
+    return steps(args[0] as number, args[1] as 'start' | 'end' | undefined);
   throw new Error(`Unknown easing tuple: ${JSON.stringify(easing)}`);
 }
 
@@ -129,7 +189,12 @@ export function serializeEasing(input: EasingInput | undefined): EasingInput | u
   const builtin = builtinNames.get(input);
   if (builtin) return builtin;
   // A registered alias shadowed by a builtin cannot recover this function by name.
-  for (const [name, fn] of registry) if (fn === input && !Object.prototype.hasOwnProperty.call(Easing, name)) return name;
+  for (const [name, fn] of registry)
+    if (fn === input && !Object.prototype.hasOwnProperty.call(Easing, name)) return name;
   const source = easingSource.get(input);
-  return source?.[0] === 'spring' ? ['spring', { ...source[1] }] : source ? [...source] as EasingTuple : undefined;
+  return source?.[0] === 'spring'
+    ? ['spring', { ...source[1] }]
+    : source
+      ? ([...source] as EasingTuple)
+      : undefined;
 }

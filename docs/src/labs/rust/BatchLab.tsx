@@ -173,7 +173,7 @@ export function BatchLab({ runtime }: { runtime: WasmRuntime | null }) {
       const compile = performance.now() - started;
       const jsPoints: BatchPoint[] = new Array(count);
       const wasmPoints: BatchPoint[] = new Array(count);
-      const bindings = (points: BatchPoint[]) =>
+      const targets = (points: BatchPoint[]) =>
         Object.fromEntries(
           tracks.map((track, index) => [
             track.id,
@@ -183,16 +183,17 @@ export function BatchLab({ runtime }: { runtime: WasmRuntime | null }) {
           ]),
         );
       let before = performance.now();
-      js = createCompiledPlayer(plan, { backend: 'js', bindings: bindings(jsPoints) });
+      js = createCompiledPlayer(plan, { engine: 'js', targets: targets(jsPoints) });
       const createJs = performance.now() - before;
       let createWasm: number | null = null;
       if (runtime) {
         try {
           before = performance.now();
+          // 'wasm' rather than 'auto': this pane must show the kernel or say why it cannot.
           wasm = createCompiledPlayer(plan, {
-            backend: 'wasm',
+            engine: 'wasm',
             runtime,
-            bindings: bindings(wasmPoints),
+            targets: targets(wasmPoints),
           });
           createWasm = performance.now() - before;
         } catch (cause) {
@@ -395,7 +396,7 @@ export function BatchLab({ runtime }: { runtime: WasmRuntime | null }) {
         </button>
         <button
           data-testid="rust-batch-step-back"
-          aria-label="Previous batch frame"
+          aria-label="−1 frame in the field"
           onClick={() => seek(frame - 1)}
           disabled={frame === 0 || !!error}
         >
@@ -403,7 +404,7 @@ export function BatchLab({ runtime }: { runtime: WasmRuntime | null }) {
         </button>
         <button
           data-testid="rust-batch-step-forward"
-          aria-label="Next batch frame"
+          aria-label="+1 frame in the field"
           onClick={() => seek(frame + 1)}
           disabled={frame === total - 1 || !!error}
         >

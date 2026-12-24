@@ -60,9 +60,11 @@ The component must forward a stable HTMLElement ref. Native element props/ref
 are preserved. SVG elements and changing root element types are outside this slice.
 
 `initial={false}` or omitted `initial` renders the initial target without entry
-animation. An explicit initial target/variant enables entry animation. Existing
+animation. An explicit initial target/variant enables entry animation. The
 `MotionConfig` reduced-motion policy is shared; `CssMotionConfig` supplies only CSS
-tokens. Existing numeric `motion` behavior and transition types remain unchanged.
+tokens. The numeric `motion` path is separate: its transitions take the engine's time
+literals and `direction`, while a CSS transition is `{ duration, delay, easing }` with
+plain milliseconds and a CSS easing string.
 
 ## Ownership and interruption
 
@@ -115,8 +117,10 @@ graphics, cue sheets and export. No performance superiority claim is made.
 - `scripts/test-packed-engine.mjs`: isolated ESM/CJS package export resolution and
   React SSR, with fetch/Wasm initialization forbidden during import and SSR.
 
-Run `npm run check:all` and `npm run test:packed-engine`. Browser results and desktop/
-mobile screenshots are written under ignored `test-results/`. Chrome verification
+Run `npm run check:all` and `npm run test:packed-engine`. `node docs/scripts/check-samples.mjs
+docs/CSS-UI-MOTION.md` type-checks the sample above against the source and the installed
+`@dhaakon/ui`. Browser results and desktop/mobile screenshots are written under ignored
+`test-results/`. Chrome verification
 does not certify Safari/Firefox, hydration, every CSS property, or GPU compositing.
 Import `/css` canonically from the React adapter; bundling a private copy would
 split the element-owner registry. Keep root core and `/compiled` independent of CSS.

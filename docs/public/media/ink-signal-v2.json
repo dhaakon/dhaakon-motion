@@ -5,9 +5,9 @@
   "frames": 576,
   "fps": 24,
   "duration": 24,
-  "bytes": 5807732,
-  "sha256": "6d9502bdfb5f00322b3bcbf8a028bad63ba4e9f479c4aa230c9ac0deb1874852",
-  "sourceSha256": "8bc559bed37a3b4fedaf2f57fd4b24ae9331b68eeacd1e86e1738642332637d3",
+  "bytes": 5824847,
+  "sha256": "14c0f84656a1bdcec2d35a613a6663e48975bd17cc14a2a808850007f020a3bb",
+  "sourceSha256": "dc35ba15566b7141b69497d25d352287fc3f5f2e8c39554e6f09c116e79317e8",
   "encoder": "GStreamer x264enc / quality 18 / high / I420 / BT.709",
   "frameRange": [
     0,

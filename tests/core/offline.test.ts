@@ -14,7 +14,7 @@ test('renderFrames yields one frame per exact frame boundary, with no accumulati
   const rate = frameRate(24);
   const seen: FrameInfo[] = [];
   const result = await renderFrames(timeline, (info) => { seen.push(info); }, { frameRate: 24 });
-  expect(result.frames).toBe(25); // frame 0..24 inclusive at 24fps over 1000ms (24 fps * 1s = 24 frames + the boundary frame)
+  expect(result.frames).toBe(24); // [0, 1000ms) at 24fps is frames 0..23: one second is 24 frames
   seen.forEach((info, i) => expect(info.time).toBe(frameToMs(i, rate)));
 });
 
@@ -79,9 +79,24 @@ test('an output with supportsOffline: false is skipped, not driven', async () =>
 test('the frames() generator yields the same times as renderFrames', () => {
   const { timeline } = buildTimeline();
   const generatorTimes = [...frames(timeline, { frameRate: 24 })].map((info) => info.time);
-  expect(generatorTimes.length).toBe(25);
+  expect(generatorTimes.length).toBe(24);
   expect(generatorTimes[0]).toBe(0);
-  expect(generatorTimes.at(-1)).toBe(1000);
+  expect(generatorTimes.at(-1)).toBe(frameToMs(23, frameRate(24)));
+});
+
+test('includeEnd also renders the frame that starts exactly at `to`', async () => {
+  const { timeline, tween } = buildTimeline();
+  const result = await renderFrames(timeline, () => {}, { frameRate: 24, includeEnd: true });
+  expect(result.frames).toBe(25);
+  expect(tween.value).toBe(1000);
+  const times = [...frames(buildTimeline().timeline, { frameRate: 24, includeEnd: true })].map((info) => info.time);
+  expect(times.at(-1)).toBe(1000);
+});
+
+test('a range that ends inside a frame still renders that frame', async () => {
+  const { timeline } = buildTimeline();
+  // 24fps frames start every 41.67ms; a range ending at 100ms covers frames 0, 1 and 2.
+  expect((await renderFrames(timeline, () => {}, { frameRate: 24, to: 100 })).frames).toBe(3);
 });
 
 test('renderFrames rejects an infinite-duration source without an explicit `to`', async () => {
@@ -93,5 +108,5 @@ test('a Transport built with an explicit duration renders offline even when the 
   const timeline = new Timeline({ repeat: Infinity }).add(new Tween({ from: 0, to: 1, duration: 100, easing: 'linear' }), 0);
   const transport = new OfflineTransport({ root: timeline, duration: 1000, frameRate: 10 });
   const result = await renderFrames(transport, () => {});
-  expect(result.frames).toBe(11); // 0..1000ms at 10fps inclusive (frames 0..10)
+  expect(result.frames).toBe(10); // [0, 1000ms) at 10fps is frames 0..9
 });

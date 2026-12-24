@@ -171,7 +171,7 @@ export function AmbientShader({
     let detachDraw: (() => void) | null = null;
     let visible = false;
     let disposed = false;
-    const fade = new MotionValue<number>(0);
+    const fade = new MotionValue(0);
 
     /** WebGL contexts are a scarce per-page resource, so one is only created once a section is actually reached. */
     function init(): boolean {

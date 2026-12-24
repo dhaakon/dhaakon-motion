@@ -1,7 +1,9 @@
 # Ink / Signal — director’s cut
 
-The `/svg-cue-sheet` study is a 24-second, 24 fps, five-act SVG composition.
-Its offline master is 1920 × 1080, H.264 High, silent, frames **0–575** inclusive.
+The `/svg-cue-sheet` study is a 24-second, 24 fps, five-act SVG composition, authored
+as a version 2 cue sheet (`dhaakon-motion/cue-sheet/2`).
+Its offline master is 1920 × 1080, H.264 High, silent, frames **0–575**: the half-open
+range `[0, 576)`, 576 frames.
 The legacy ten-second master remains available at its old media URL.
 
 ## Ownership
@@ -25,7 +27,14 @@ values. All geometry is derived from sampled controls, not elapsed wall time.
 The editor preserves the last good take and imposes adapter-specific limits:
 350 kB, eight nesting levels, 160 items, 200 keys per track, 1–1440 frames at 24 fps,
 finite control ranges, and one writer per supported target. These limits belong to
-this editor; they are not general cue-sheet validation.
+this editor; they are not general cue-sheet validation. General validation runs first
+(`validateSheet`): it rejects unknown keys with a JSON path, and upgrades a pasted
+version 1 sheet.
+
+Every track spans the whole show, from frame 0 to frame 576. That is deliberate: a
+timeline writes an item only while the playhead is inside it (and once as it leaves),
+so a writer that is always active makes any frame reachable by a seek from any other,
+with no dependence on what was sampled before.
 
 ## Render and verify
 
@@ -52,6 +61,12 @@ PNG frames and hashes are retained in a unique ignored `exports/cue-master-*`
 directory. Only the current MP4 and `ink-signal-v2.json` are copied into public
 media. Encoding uses quality 18, 24-frame keyframe intervals, I420, and BT.709.
 The manifest records exact frame count, dimensions, JSON source hash, and MP4 hash.
+
+`tests/core/advanced-cue-sheet.test.ts` pins both hashes: the MP4's, and the cue
+sheet source's. Any edit to `src/advancedCueSheet.ts` therefore fails that test until
+the master is rendered again. Do not edit the manifest by hand: `docs:render-cue`
+writes it, and `docs:verify-cue` is what shows the new file matches the new sheet.
+Render again after a change to engine sampling as well, even though no hash moves.
 
 ## Comparison semantics
 

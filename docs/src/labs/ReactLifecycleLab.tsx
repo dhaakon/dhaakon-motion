@@ -46,8 +46,8 @@ function LifecycleConsole({ onEvent }: { onEvent: (event: string) => void }) {
 }
 
 function ReactLifecycleLab() {
-  const x = useMotionValue<number>(0);
-  const opacity = useMotionValue<number>(0);
+  const x = useMotionValue(0);
+  const opacity = useMotionValue(0);
   const [mounted, setMounted] = useState(true);
   const [events, setEvents] = useState<string[]>(['MOUNT / TRANSPORT']);
   const log = (event: string) => setEvents((old) => [event, ...old].slice(0, 6));
@@ -81,7 +81,7 @@ function ReactLifecycleLab() {
             duration="30f"
             repeat={1}
             repeatDelay="4f"
-            yoyo
+            direction="alternate"
           />
           {mounted && (
             <ReactTrack
@@ -118,7 +118,7 @@ function ReactLifecycleLab() {
 export { ReactLifecycleLab };
 export const exampleCode = `<Transport frameRate={24} loop autoplay outputs={outputs}>
   <Marker name="TOP" at="0f" />
-  <Sequence name="graphics" at="6f" repeat={1} repeatDelay="4f" yoyo>
+  <Sequence name="graphics" at="6f" repeat={1} repeatDelay="4f" direction="alternate">
     <Tween target={position} from={0} to={1} delay="6f" duration="30f" />
     {mounted && <Track target={opacity} keyframes={fadeKeyframes} />}
     <Cue name="TAKE" at="18f" onFire={routeSwitcher} />

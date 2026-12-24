@@ -5,11 +5,13 @@ import test from 'node:test';
 const require = createRequire(import.meta.url);
 for (const format of ['js', 'cjs']) {
   const read = (entry) => format === 'js' ? import(`../../dist/${entry}.js`) : Promise.resolve(require(`../../dist/${entry}.cjs`));
-  const [core, audio, three, testing, gesture, midi, react, devtools] = await Promise.all(['index', 'audio', 'three', 'testing', 'gesture', 'midi', 'react', 'devtools'].map(read));
+  const [core, audio, three, testing, gesture, midi, react, devtools, css, compiled] = await Promise.all(['index', 'audio', 'three', 'testing', 'gesture', 'midi', 'react', 'devtools', 'css', 'compiled'].map(read));
 
   test(`${format}: every public entry loads and shares root Track identity`, () => {
     assert.equal(typeof react.motion.div, 'object'); // forwardRef component
     assert.equal(typeof devtools.mountInspector, 'function');
+    assert.equal(typeof css.createCssAnimator, 'function');
+    assert.equal(typeof compiled.compileTracks, 'function');
     assert.equal(midi.midiOutput({ send() {} }).supportsOffline, false);
     const object = { position: { set() {} }, rotation: { set() {} }, scale: { set() {}, setScalar() {} } };
     const track = three.objectTrack(object, [{ at: 0, value: { scale: 1 } }, { at: 100, value: { scale: 2 } }]);
@@ -35,7 +37,8 @@ for (const format of ['js', 'cjs']) {
     try {
       transport.attach(audio.audioOutput(context));
       transport.play().seek(100);
-      assert.equal(context.sources.length, 1);
+      // Playback is scheduled at play() and re-placed by the seek: one voice is sounding.
+      assert.equal(context.sources.filter((source) => !source.stopped).length, 1);
       transport.pause();
       const offline = new testing.FakeOfflineAudioContext();
       await audio.renderAudio(transport, offline);

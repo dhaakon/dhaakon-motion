@@ -1,53 +1,142 @@
 // src/backends/compiler.ts
 import {
   Track,
+  assertRepeat,
+  assertTime,
   frameRate,
   parseTime,
+  resolveEasing as resolveEasing2,
   serializeEasing,
-  resolveEasing as resolveEasing2
+  totalDuration as cycleTotalDuration
 } from "@dhaakon/motion";
 
+// src/backends/errors.ts
+var KERNEL_CODES = /* @__PURE__ */ new Set([
+  "RESOURCE_LIMIT",
+  "VERSION_MISMATCH",
+  "INVALID_BINARY",
+  "INVALID_TRACK",
+  "INVALID_TIME",
+  "STALE_HANDLE",
+  "REENTRANT_CALL"
+]);
+var MotionWasmError = class extends Error {
+  code;
+  constructor(code, message, options) {
+    super(message, options);
+    this.name = "MotionWasmError";
+    this.code = code;
+  }
+};
+function toWasmError(thrown) {
+  if (thrown instanceof MotionWasmError) return thrown;
+  if (typeof thrown === "string") {
+    const separator = thrown.indexOf(": ");
+    const code = separator > 0 ? thrown.slice(0, separator) : "";
+    return KERNEL_CODES.has(code) ? new MotionWasmError(code, thrown.slice(separator + 2), {
+      cause: thrown
+    }) : new MotionWasmError("UNKNOWN", thrown, { cause: thrown });
+  }
+  if (typeof WebAssembly !== "undefined" && thrown instanceof WebAssembly.RuntimeError) {
+    return new MotionWasmError("TRAP", `Wasm kernel trapped: ${thrown.message}`, { cause: thrown });
+  }
+  return new MotionWasmError("UNKNOWN", thrown instanceof Error ? thrown.message : String(thrown), {
+    cause: thrown
+  });
+}
+
 // src/backends/numeric.ts
-import { resolveEasing } from "@dhaakon/motion";
-var NUMERIC_IR_VERSION = 1;
+import { lapIndex, resolveEasing } from "@dhaakon/motion";
+var NUMERIC_IR_VERSION = 2;
 var numericLimits = Object.freeze({
   tracks: 1e5,
   keys: 4096,
   width: 64,
   scalars: 4e6,
-  output: 1e6
+  output: 1e6,
+  idBytes: 256,
+  time: 1e12,
+  value: 1e100,
+  repeat: 1e6
 });
-var builtins = /* @__PURE__ */ new Set([
-  "linear",
-  "easeInQuad",
-  "easeOutQuad",
-  "easeInOutQuad",
-  "easeInCubic",
-  "easeOutCubic",
-  "easeInOutCubic",
-  "easeInQuart",
-  "easeOutQuart",
-  "easeInOutQuart",
-  "easeOutBack",
-  "dhaakon"
+var EASING_KINDS = Object.freeze([
+  ["linear", 0],
+  ["easeInQuad", 0],
+  ["easeOutQuad", 0],
+  ["easeInOutQuad", 0],
+  ["easeInCubic", 0],
+  ["easeOutCubic", 0],
+  ["easeInOutCubic", 0],
+  ["easeInQuart", 0],
+  ["easeOutQuart", 0],
+  ["easeInOutQuart", 0],
+  ["easeOutBack", 0],
+  ["cubicBezier", 4],
+  ["spring", 3],
+  ["steps", 2]
 ]);
-var functions = {
+var easingTable = EASING_KINDS.map(([name, args]) => `${name}:${args}`).join(",");
+var kindCodes = new Map(EASING_KINDS.map(([name], code) => [name, code]));
+var kindArgs = new Map(EASING_KINDS);
+var easingCode = (kind) => kindCodes.get(kind) ?? -1;
+var polynomials = {
   linear: (t) => t,
   easeInQuad: (t) => t * t,
   easeOutQuad: (t) => t * (2 - t),
-  easeInOutQuad: (t) => t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2,
-  easeInCubic: (t) => t ** 3,
-  easeOutCubic: (t) => 1 - (1 - t) ** 3,
-  easeInOutCubic: (t) => t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2,
-  easeInQuart: (t) => t ** 4,
-  easeOutQuart: (t) => 1 - (1 - t) ** 4,
-  easeInOutQuart: (t) => t < 0.5 ? 8 * t ** 4 : 1 - (-2 * t + 2) ** 4 / 2,
-  easeOutBack: (t) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2
+  easeInOutQuad: (t) => {
+    if (t < 0.5) return 2 * t * t;
+    const u = -2 * t + 2;
+    return 1 - u * u / 2;
+  },
+  easeInCubic: (t) => t * t * t,
+  easeOutCubic: (t) => {
+    const u = 1 - t;
+    return 1 - u * u * u;
+  },
+  easeInOutCubic: (t) => {
+    if (t < 0.5) return 4 * t * t * t;
+    const u = -2 * t + 2;
+    return 1 - u * u * u / 2;
+  },
+  easeInQuart: (t) => t * t * t * t,
+  easeOutQuart: (t) => {
+    const u = 1 - t;
+    return 1 - u * u * u * u;
+  },
+  easeInOutQuart: (t) => {
+    if (t < 0.5) return 8 * t * t * t * t;
+    const u = -2 * t + 2;
+    return 1 - u * u * u * u / 2;
+  },
+  easeOutBack: (t) => {
+    const u = t - 1;
+    return 1 + 2.70158 * u * u * u + 1.70158 * u * u;
+  }
 };
 var finite = (n, min, max) => typeof n === "number" && Number.isFinite(n) && n >= min && n <= max;
 var fail = (path, message) => {
   throw new Error(`Numeric IR ${path}: ${message}`);
 };
+function curveProblem(kind, a) {
+  const count = kindArgs.get(kind);
+  if (count === void 0) return `"${kind}" is not a numeric easing kind`;
+  if (a.length !== count) return `${kind} takes ${count} arguments`;
+  if (kind === "cubicBezier") {
+    if (!finite(a[0], 0, 1) || !finite(a[2], 0, 1))
+      return "cubicBezier x1 and x2 must be between 0 and 1";
+    if (!finite(a[1], -100, 100) || !finite(a[3], -100, 100))
+      return "cubicBezier y1 and y2 must be within \xB1100";
+  } else if (kind === "spring") {
+    if (!finite(a[0], 1e-6, 1e6) || !finite(a[2], 1e-6, 1e6))
+      return "spring stiffness and mass must be within 1e-6..1e6";
+    if (!finite(a[1], 0, 1e6)) return "spring damping must be within 0..1e6";
+  } else if (kind === "steps") {
+    if (!finite(a[0], 1, 1e6) || !Number.isInteger(a[0]))
+      return "steps count must be an integer within 1..1e6";
+    if (a[1] !== 0 && a[1] !== 1) return "steps position must be 0 (end) or 1 (start)";
+  }
+  return void 0;
+}
 function fields(value, names, path) {
   if (!value || Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
     fail(path, "expected plain descriptor");
@@ -71,34 +160,46 @@ function validateCurve(curve2, path = "easing") {
     fail(path, "invalid descriptor");
   fields(curve2, ["kind", "args"], path);
   dense(curve2.args, path + ".args");
-  const a = curve2.args;
-  if (builtins.has(curve2.kind) && a.length === 0) return;
-  if (curve2.kind === "cubicBezier" && a.length === 4 && finite(a[0], 0, 1) && finite(a[2], 0, 1) && finite(a[1], -100, 100) && finite(a[3], -100, 100))
-    return;
-  if (curve2.kind === "spring" && a.length === 3 && finite(a[0], 1e-6, 1e6) && finite(a[1], 0, 1e6) && finite(a[2], 1e-6, 1e6))
-    return;
-  if (curve2.kind === "steps" && a.length === 2 && finite(a[0], 1, 1e6) && Number.isInteger(a[0]) && (a[1] === 0 || a[1] === 1))
-    return;
-  fail(path, "unsupported curve or invalid parameters");
+  const problem = curveProblem(curve2.kind, curve2.args);
+  if (problem) fail(path, problem);
 }
-function curveFunction(curve2) {
-  if (curve2.kind === "dhaakon") return resolveEasing(["cubicBezier", 0.16, 1, 0.3, 1]);
-  if (curve2.kind === "cubicBezier")
-    return resolveEasing(["cubicBezier", ...curve2.args]);
-  if (curve2.kind === "spring")
-    return resolveEasing([
-      "spring",
-      { stiffness: curve2.args[0], damping: curve2.args[1], mass: curve2.args[2] }
-    ]);
-  if (curve2.kind === "steps") {
-    const [count, start] = curve2.args;
-    return (t) => Math.min(1, Math.max(0, (start ? Math.ceil(t * count) : Math.floor(t * count)) / count));
+var encoder = new TextEncoder();
+var decoder = new TextDecoder();
+function idIdentity(id) {
+  let bytes = 0;
+  let wellFormed = true;
+  for (let i = 0; i < id.length; i++) {
+    const unit2 = id.charCodeAt(i);
+    if (unit2 < 128) bytes += 1;
+    else if (unit2 < 2048) bytes += 2;
+    else if (unit2 >= 55296 && unit2 <= 56319) {
+      const next = id.charCodeAt(i + 1);
+      if (next >= 56320 && next <= 57343) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+        wellFormed = false;
+      }
+    } else {
+      if (unit2 >= 56320 && unit2 <= 57343) wellFormed = false;
+      bytes += 3;
+    }
   }
-  return functions[curve2.kind];
+  return { bytes, key: wellFormed ? id : decoder.decode(encoder.encode(id)) };
+}
+var trusted = /* @__PURE__ */ new WeakSet();
+function trustPlan(plan) {
+  trusted.add(plan);
+  return plan;
+}
+var outputWidth = (plan) => plan.tracks.reduce((sum, track) => sum + track.values[0].length, 0);
+function ensureValidPlan(plan) {
+  return trusted.has(plan) ? outputWidth(plan) : validateNumericPlan(plan);
 }
 function validateNumericPlan(plan) {
-  if (!plan || plan.version !== 1 || !Array.isArray(plan.tracks))
-    fail("version", "expected version 1 tracks");
+  if (!plan || plan.version !== NUMERIC_IR_VERSION || !Array.isArray(plan.tracks))
+    fail("version", `expected version ${NUMERIC_IR_VERSION} tracks`);
   fields(plan, ["version", "tracks"], "plan");
   dense(plan.tracks, "tracks");
   if (plan.tracks.length > numericLimits.tracks) fail("tracks", "resource limit exceeded");
@@ -107,10 +208,16 @@ function validateNumericPlan(plan) {
   let output = 0;
   for (const [i, track] of plan.tracks.entries()) {
     const path = `tracks[${i}]`;
-    fields(track, ["id", "times", "values", "easings", "repeat", "repeatDelay", "direction"], path);
-    if (!track || typeof track.id !== "string" || !track.id.length || new TextEncoder().encode(track.id).length > 256 || ids.has(track.id))
+    fields(
+      track,
+      ["id", "delay", "times", "values", "easings", "repeat", "repeatDelay", "direction"],
+      path
+    );
+    if (typeof track.id !== "string" || !track.id.length) fail(path, "invalid id");
+    const identity = idIdentity(track.id);
+    if (identity.bytes > numericLimits.idBytes || ids.has(identity.key))
       fail(path, "invalid or duplicate id");
-    ids.add(track.id);
+    ids.add(identity.key);
     if (!Array.isArray(track.times) || !track.times.length || track.times.length > numericLimits.keys || !Array.isArray(track.values) || track.values.length !== track.times.length)
       fail(path, "invalid key arrays");
     dense(track.times, path + ".times");
@@ -122,9 +229,11 @@ function validateNumericPlan(plan) {
     if (output > numericLimits.output || scalars > numericLimits.scalars)
       fail(path, "resource limit exceeded");
     for (let k = 0; k < track.times.length; k++) {
-      if (!finite(track.times[k], 0, 1e12) || k && track.times[k] < track.times[k - 1])
+      if (!finite(track.times[k], 0, numericLimits.time) || k && track.times[k] < track.times[k - 1])
         fail(`${path}.times[${k}]`, "expected finite nondecreasing times");
-      if (!Array.isArray(track.values[k]) || track.values[k].length !== width || Array.from(track.values[k]).some((n) => !finite(n, -1e100, 1e100)))
+      if (!Array.isArray(track.values[k]) || track.values[k].length !== width || Array.from(track.values[k]).some(
+        (n) => !finite(n, -numericLimits.value, numericLimits.value)
+      ))
         fail(`${path}.values[${k}]`, "invalid numeric vector");
       dense(track.values[k], `${path}.values[${k}]`);
     }
@@ -133,67 +242,109 @@ function validateNumericPlan(plan) {
     dense(track.easings, path + ".easings");
     for (let k = 0; k < track.easings.length; k++)
       validateCurve(track.easings[k], `${path}.easings[${k}]`);
-    if (!(track.repeat === -1 || finite(track.repeat, 0, 1e6) && Number.isInteger(track.repeat)) || !finite(track.repeatDelay, 0, 1e12))
-      fail(path, "invalid repeat");
+    if (!(track.repeat === -1 || finite(track.repeat, 0, numericLimits.repeat) && Number.isInteger(track.repeat)) || !finite(track.repeatDelay, 0, numericLimits.time) || !finite(track.delay, 0, numericLimits.time))
+      fail(path, "invalid repeat, repeatDelay or delay");
     if (!["normal", "reverse", "alternate", "alternate-reverse"].includes(track.direction))
       fail(path, "invalid direction");
   }
   return output;
 }
-function contentTime(track, ms) {
+function curveFunction(curve2) {
+  if (curve2.kind === "cubicBezier")
+    return resolveEasing(["cubicBezier", ...curve2.args]);
+  if (curve2.kind === "spring")
+    return resolveEasing([
+      "spring",
+      { stiffness: curve2.args[0], damping: curve2.args[1], mass: curve2.args[2] }
+    ]);
+  if (curve2.kind === "steps") {
+    const [count, start] = curve2.args;
+    return (t) => Math.min(1, Math.max(0, (start ? Math.ceil(t * count) : Math.floor(t * count)) / count));
+  }
+  return polynomials[curve2.kind];
+}
+function trackTiming(track) {
   const duration = track.times[track.times.length - 1];
-  if (duration === 0) return 0;
-  const active = Math.max(0, ms);
-  const cycle = duration + track.repeatDelay;
-  const iteration = track.repeat === -1 ? Math.floor(active % (2 * cycle) / cycle) : Math.min(track.repeat, Math.floor(active / cycle));
-  const local = Math.min(
+  return {
     duration,
-    Math.max(0, track.repeat === -1 ? active % cycle : active - iteration * cycle)
-  );
-  const alternating = track.direction === "alternate" || track.direction === "alternate-reverse";
-  const reverse = (track.direction === "reverse" || track.direction === "alternate-reverse") !== (alternating && iteration % 2 === 1);
+    cycle: duration + track.repeatDelay,
+    delay: track.delay,
+    repeat: track.repeat,
+    alternate: track.direction === "alternate" || track.direction === "alternate-reverse",
+    reverse: track.direction === "reverse" || track.direction === "alternate-reverse"
+  };
+}
+function foldTime(timing, ms) {
+  const { duration, cycle } = timing;
+  if (duration === 0) return 0;
+  const active = Math.max(0, ms - timing.delay);
+  const lap = lapIndex(active, cycle);
+  const iteration = timing.repeat === -1 ? lap : Math.min(timing.repeat, lap);
+  const local = Math.min(duration, Math.max(0, active - iteration * cycle));
   const progress = local / duration;
-  return Math.min(1, Math.max(0, reverse ? 1 - progress : progress)) * duration;
+  const flipped = timing.reverse !== (timing.alternate && iteration % 2 === 1);
+  return Math.min(1, Math.max(0, flipped ? 1 - progress : progress)) * duration;
+}
+function assertSampleTime(ms) {
+  if (!Number.isFinite(ms) || Math.abs(ms) > 1e15)
+    throw new RangeError("Compiled sample time must be finite and within \xB11e15ms");
 }
 function createJsEvaluator(plan) {
-  const length = validateNumericPlan(plan);
-  const tracks = plan.tracks.map((track) => ({
-    ...track,
-    times: [...track.times],
-    values: track.values.map((value) => Float64Array.from(value)),
-    curves: track.easings.map(curveFunction)
-  }));
+  const length = ensureValidPlan(plan);
+  const tracks = plan.tracks.map((track) => {
+    const width = track.values[0].length;
+    const values = new Float64Array(track.values.length * width);
+    for (let key = 0; key < track.values.length; key++) values.set(track.values[key], key * width);
+    return {
+      timing: trackTiming(track),
+      times: Float64Array.from(track.times),
+      values,
+      curves: track.easings.map(curveFunction),
+      width
+    };
+  });
   const output = new Float64Array(length);
+  const contentTimes = new Float64Array(tracks.length);
   let disposed = false;
   return {
-    backend: "js",
+    engine: "js",
     length,
+    contentTimes,
     sample(ms) {
       if (disposed) throw new Error("Compiled evaluator is disposed");
-      if (!Number.isFinite(ms) || Math.abs(ms) > 1e15)
-        throw new Error("Compiled sample time must be finite and within \xB11e15ms");
+      assertSampleTime(ms);
       let offset = 0;
-      for (const track of tracks) {
-        const time = contentTime(track, ms);
-        const last = track.times.length - 1;
-        if (last === 0 || time <= track.times[0]) output.set(track.values[0], offset);
-        else if (time >= track.times[last]) output.set(track.values[last], offset);
-        else {
+      for (let index = 0; index < tracks.length; index++) {
+        const track = tracks[index];
+        const time = foldTime(track.timing, ms);
+        contentTimes[index] = time;
+        const { times, values, width } = track;
+        const last = times.length - 1;
+        if (last === 0 || time <= times[0]) {
+          for (let channel = 0; channel < width; channel++)
+            output[offset + channel] = values[channel];
+        } else if (time >= times[last]) {
+          const from = last * width;
+          for (let channel = 0; channel < width; channel++)
+            output[offset + channel] = values[from + channel];
+        } else {
           let low = 1, high = last;
           while (low < high) {
             const middle = low + high >>> 1;
-            if (track.times[middle] < time) low = middle + 1;
+            if (times[middle] < time) low = middle + 1;
             else high = middle;
           }
-          const span = track.times[low] - track.times[low - 1];
+          const span = times[low] - times[low - 1];
           const p = track.curves[low - 1](
-            span <= 0 ? 1 : Math.min(1, Math.max(0, (time - track.times[low - 1]) / span))
+            span <= 0 ? 1 : Math.min(1, Math.max(0, (time - times[low - 1]) / span))
           );
-          const from = track.values[low - 1], to = track.values[low];
-          for (let channel = 0; channel < from.length; channel++)
-            output[offset + channel] = from[channel] + (to[channel] - from[channel]) * p;
+          const from = (low - 1) * width, to = low * width;
+          for (let channel = 0; channel < width; channel++) {
+            const start = values[from + channel];
+            output[offset + channel] = start + (values[to + channel] - start) * p;
+          }
         }
-        offset += track.values[0].length;
+        offset += width;
       }
       return output;
     },
@@ -204,6 +355,8 @@ function createJsEvaluator(plan) {
 }
 
 // src/backends/shape.ts
+var HostOnly = class extends Error {
+};
 var unit = /^(-?(?:\d+\.?\d*|\.\d+))([a-z%]*)$/i;
 function color(value) {
   const hex = value.trim().match(/^#([\da-f]{3,8})$/i)?.[1];
@@ -226,8 +379,7 @@ function snapshotValue(value, depth = 0, ancestors = /* @__PURE__ */ new Set(), 
   if (typeof value === "string" && (budget.characters -= value.length) < 0)
     throw new Error("Authored string budget exceeded");
   if (typeof value === "number") {
-    if (!Number.isFinite(value) || Math.abs(value) > 1e100)
-      throw new Error("Value must be finite and bounded");
+    if (!Number.isFinite(value)) throw new Error("Value must be a finite number");
     return value;
   }
   if (typeof value === "string" || typeof value === "boolean" || value === void 0) return value;
@@ -255,12 +407,29 @@ function snapshotValue(value, depth = 0, ancestors = /* @__PURE__ */ new Set(), 
   ancestors.delete(value);
   return Object.freeze(out);
 }
+function cloneValue(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    const out2 = new Array(value.length);
+    for (const key of Object.keys(value))
+      out2[key] = cloneValue(
+        value[key]
+      );
+    return out2;
+  }
+  const out = {};
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    out[key] = entry === void 0 ? void 0 : cloneValue(entry);
+  }
+  return out;
+}
 function compileShape(first) {
   if (typeof first === "number")
     return {
       width: 1,
       flatten(value) {
-        if (typeof value !== "number") throw new Error("Changing value shape");
+        if (typeof value !== "number") throw new HostOnly("Changing value shape");
         return [value];
       },
       materialize(values, offset) {
@@ -273,7 +442,7 @@ function compileShape(first) {
         width: 4,
         flatten(value) {
           const result = typeof value === "string" ? color(value) : void 0;
-          if (!result) throw new Error("Changing color shape");
+          if (!result) throw new HostOnly("Changing color shape");
           return result;
         },
         materialize(values, offset) {
@@ -286,28 +455,28 @@ function compileShape(first) {
         width: 1,
         flatten(value) {
           const result = typeof value === "string" ? value.match(unit) : null;
-          if (!result || result[2] !== parsed[2]) throw new Error("Changing CSS unit");
+          if (!result || result[2] !== parsed[2]) throw new HostOnly("Changing CSS unit");
           return [Number(result[1])];
         },
         materialize(values, offset) {
           return `${Number(values[offset].toFixed(5))}${parsed[2]}`;
         }
       };
-    throw new Error("Discrete strings use host interpolation");
+    throw new HostOnly("Discrete strings use host interpolation");
   }
   if (typeof first === "boolean" || first === void 0)
-    throw new Error("Discrete/optional values use host interpolation");
+    throw new HostOnly("Discrete/optional values use host interpolation");
   const array = Array.isArray(first);
   const keys = Object.keys(first);
   if (array && (keys.length !== first.length || keys.some((key, i) => key !== String(i))))
-    throw new Error("Sparse/custom-property arrays use host interpolation");
-  if (!keys.length) throw new Error("Empty values use host interpolation");
+    throw new HostOnly("Sparse/custom-property arrays use host interpolation");
+  if (!keys.length) throw new HostOnly("Empty values use host interpolation");
   const parts = keys.map((key) => compileShape(first[key]));
   return {
     width: parts.reduce((sum, part) => sum + part.width, 0),
     flatten(value) {
       if (!value || typeof value !== "object" || Array.isArray(value) !== array || Object.keys(value).length !== keys.length || Array.isArray(value) && value.length !== keys.length || keys.some((key) => !Object.hasOwn(value, key)))
-        throw new Error("Changing compound shape");
+        throw new HostOnly("Changing compound shape");
       return parts.flatMap(
         (part, i) => part.flatten(value[keys[i]])
       );
@@ -326,265 +495,25 @@ function compileShape(first) {
   };
 }
 
-// src/backends/compiler.ts
-var prepared = /* @__PURE__ */ new WeakMap();
-function curve(input) {
-  const resolved = resolveEasing2(input);
-  const description = serializeEasing(resolved);
-  if (typeof description === "string" && resolveEasing2(description) !== resolved)
-    throw new Error("Easing name does not identify the supplied function");
-  if (description == null) throw new Error("Anonymous or replaced easing requires host execution");
-  let result;
-  if (description == null) result = { kind: "cubicBezier", args: [0.16, 1, 0.3, 1] };
-  else if (typeof description === "string")
-    result = description === "dhaakon" ? { kind: "cubicBezier", args: [0.16, 1, 0.3, 1] } : { kind: description, args: [] };
-  else if (Array.isArray(description)) {
-    if (description[0] === "spring") {
-      const options = description[1] ?? {};
-      result = {
-        kind: "spring",
-        args: [options.stiffness ?? 170, options.damping ?? 26, options.mass ?? 1]
-      };
-    } else if (description[0] === "steps") {
-      const tuple = description;
-      result = {
-        kind: "steps",
-        args: [Math.max(1, Math.round(tuple[1])), tuple[2] === "start" ? 1 : 0]
-      };
-    } else result = { kind: description[0], args: description.slice(1) };
-  } else throw new Error("Custom easing functions require host execution");
-  if (typeof input === "function" && description == null)
-    throw new Error("Anonymous easing requires host execution");
-  validateCurve(result);
-  return Object.freeze({ kind: result.kind, args: Object.freeze([...result.args]) });
-}
-function snapshotEasing(input) {
-  if (!Array.isArray(input)) return input;
-  if (input[0] === "spring")
-    return Object.freeze(["spring", Object.freeze({ ...input[1] })]);
-  return Object.freeze([...input]);
-}
-function compileTracks(inputs, options = {}) {
-  if (!Array.isArray(inputs) || inputs.length > 1e5)
-    throw new Error("Compiled track count limit exceeded");
-  const diagnostics = [];
-  const entries = [];
-  const ids = /* @__PURE__ */ new Set();
-  const budget = { nodes: 4e6, characters: 16e6 };
-  let offset = 0, totalDuration = 0, keyScalars = 0;
-  for (const input of inputs) {
-    if (!input || typeof input.id !== "string" || !input.id.length || new TextEncoder().encode(input.id).length > 256 || ids.has(input.id))
-      throw new Error("Compiled tracks require unique bounded ids");
-    ids.add(input.id);
-    if (!Array.isArray(input.keyframes) || !input.keyframes.length || input.keyframes.length > 4096)
-      throw new Error(`${input.id}: invalid keyframe count`);
-    const rate = frameRate(
-      input.frameRate ?? (input.keyframes.some(
-        (key) => typeof key.at === "string" && key.at.includes(";")
-      ) ? "29.97df" : 60)
-    );
-    const repeat = input.repeat ?? 0;
-    if (repeat !== Infinity && (!Number.isInteger(repeat) || repeat < 0 || repeat > 1e6))
-      throw new Error(`${input.id}: invalid authored repeat`);
-    const repeatDelay = parseTime(input.repeatDelay ?? 0, rate);
-    const direction = input.direction ?? "normal";
-    const authored = {
-      ...input,
-      frameRate: input.frameRate && typeof input.frameRate === "object" ? Object.freeze({ ...input.frameRate }) : input.frameRate,
-      easing: snapshotEasing(input.easing),
-      keyframes: input.keyframes.map(
-        (key) => Object.freeze({
-          ...key,
-          value: snapshotValue(key.value, 0, /* @__PURE__ */ new Set(), budget),
-          easing: snapshotEasing(key.easing)
-        })
-      )
-    };
-    const keys = authored.keyframes.map((key) => ({ ...key, time: parseTime(key.at, rate) })).sort((a, b) => a.time - b.time);
-    const numeric = {
-      id: input.id,
-      times: Object.freeze(keys.map((key) => key.time)),
-      values: [],
-      easings: [],
-      repeat: repeat === Infinity ? -1 : repeat,
-      repeatDelay,
-      direction
-    };
-    validateNumericPlan({
-      version: 1,
-      tracks: [
-        {
-          ...numeric,
-          values: keys.map(() => [0]),
-          easings: keys.slice(1).map(() => ({ kind: "linear", args: [] }))
-        }
-      ]
-    });
-    let shape;
-    try {
-      shape = compileShape(keys[0].value);
-      numeric.values = Object.freeze(keys.map((key) => Object.freeze(shape.flatten(key.value))));
-      numeric.easings = Object.freeze(
-        keys.slice(1).map((key) => curve(key.easing ?? input.easing))
-      );
-      validateNumericPlan({ version: 1, tracks: [numeric] });
-    } catch (error) {
-      shape = void 0;
-      resolveEasing2(input.easing);
-      keys.slice(1).forEach((key) => resolveEasing2(key.easing ?? input.easing));
-      diagnostics.push(Object.freeze({ id: input.id, reason: error.message }));
-    }
-    if (shape) {
-      keyScalars += shape.width * keys.length;
-      if (keyScalars > 4e6 || offset + shape.width > 1e6)
-        throw new Error("Compiled channel resource limit exceeded");
-    }
-    entries.push({
-      authored,
-      sortedValues: keys.map((key) => key.value),
-      shape,
-      numeric: Object.freeze(numeric),
-      offset
-    });
-    if (shape) offset += shape.width;
-    const duration = keys[keys.length - 1].time;
-    totalDuration = Math.max(
-      totalDuration,
-      repeat === Infinity ? Infinity : duration * (repeat + 1) + repeatDelay * repeat
-    );
-    Object.freeze(authored.keyframes);
-    Object.freeze(authored);
-  }
-  if (options.requirePortable && diagnostics.length)
-    throw new Error(
-      `Portable compilation unavailable: ${diagnostics.map((item) => `${item.id}: ${item.reason}`).join("; ")}`
-    );
-  const ir = Object.freeze({
-    version: 1,
-    tracks: Object.freeze(entries.filter((entry) => entry.shape).map((entry) => entry.numeric))
-  });
-  validateNumericPlan(ir);
-  const plan = Object.freeze({
-    version: 1,
-    portable: diagnostics.length === 0,
-    diagnostics: Object.freeze(diagnostics),
-    ir,
-    authored: Object.freeze(entries.map((entry) => entry.authored)),
-    totalDuration
-  });
-  prepared.set(plan, entries);
-  return plan;
-}
-function createCompiledPlayer(plan, options = {}) {
-  const entries = prepared.get(plan);
-  if (!entries)
-    throw new Error("Expected a plan from this compiled entry; compile authored inputs again");
-  if (options.backend === "wasm" && (!options.runtime || !plan.portable))
-    throw new Error("Wasm requested but runtime is not ready or plan needs host execution");
-  const wasm = plan.portable && options.runtime && (options.backend === "wasm" || options.backend === "auto");
-  const evaluator = plan.portable ? wasm ? options.runtime.createEvaluator(plan.ir) : createJsEvaluator(plan.ir) : void 0;
-  const reasons = [...plan.diagnostics];
-  if (options.backend === "auto" && !options.runtime)
-    reasons.push({ id: "*", reason: "Wasm runtime not supplied; JS selected at creation" });
-  const values = /* @__PURE__ */ new Map();
-  const bindings = entries.map(
-    (entry) => Object.hasOwn(options.bindings ?? {}, entry.authored.id) ? options.bindings[entry.authored.id] : void 0
-  );
-  const host = evaluator ? [] : entries.map(
-    (entry, i) => new Track({
-      ...entry.authored,
-      apply(value, ctx) {
-        if (disposed) return;
-        values.set(entry.authored.id, value);
-        bindings[i]?.(value, ctx);
-      }
-    })
-  );
-  let disposed = false, sampling = false;
-  return {
-    kind: "compiled",
-    totalDuration: plan.totalDuration,
-    diagnostics: Object.freeze({
-      engine: evaluator?.backend ?? "js-host",
-      reasons: Object.freeze(reasons)
-    }),
-    sampleAt(ms, context) {
-      if (disposed) throw new Error("Compiled player is disposed");
-      if (sampling)
-        throw new Error(
-          "Reentrant compiled sampling is not supported; use the compatibility Timeline path"
-        );
-      if (!Number.isFinite(ms) || Math.abs(ms) > 1e15)
-        throw new Error("Compiled sample time must be finite and within \xB11e15ms");
-      sampling = true;
-      try {
-        if (!evaluator) {
-          for (const track of host) {
-            if (disposed) break;
-            track.sampleAt(ms, context);
-          }
-          return;
-        }
-        const numeric = evaluator.sample(ms);
-        for (const entry of entries) {
-          const time = contentTime(entry.numeric, ms);
-          const sorted = entry.numeric.times;
-          const endpoint = time <= sorted[0] ? 0 : time >= sorted[sorted.length - 1] ? sorted.length - 1 : -1;
-          const value = endpoint < 0 ? entry.shape.materialize(numeric, entry.offset) : entry.sortedValues[endpoint];
-          values.set(entry.authored.id, value);
-        }
-        for (let i = 0; i < entries.length && !disposed; i++)
-          bindings[i]?.(values.get(entries[i].authored.id), context);
-      } finally {
-        sampling = false;
-      }
-    },
-    get(id) {
-      return values.get(id);
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      try {
-        evaluator?.dispose();
-      } finally {
-        values.clear();
-      }
-    }
-  };
-}
-
 // src/backends/binary.ts
-var kinds = [
-  "linear",
-  "easeInQuad",
-  "easeOutQuad",
-  "easeInOutQuad",
-  "easeInCubic",
-  "easeOutCubic",
-  "easeInOutCubic",
-  "easeInQuart",
-  "easeOutQuart",
-  "easeInOutQuart",
-  "easeOutBack",
-  "dhaakon",
-  "cubicBezier",
-  "spring",
-  "steps"
-];
 var directions = ["normal", "reverse", "alternate", "alternate-reverse"];
-var NUMERIC_BINARY_VERSION = 1;
+var NUMERIC_BINARY_VERSION = 2;
+var MAX_BYTES = 64 * 1024 * 1024;
 function encodeNumericPlan(plan) {
-  validateNumericPlan(plan);
-  const encoder = new TextEncoder();
-  const ids = plan.tracks.map((track) => encoder.encode(track.id));
+  ensureValidPlan(plan);
+  const encoder2 = new TextEncoder();
+  const ids = plan.tracks.map((track) => encoder2.encode(track.id));
   let size = 12;
   for (let i = 0; i < plan.tracks.length; i++) {
     const track = plan.tracks[i];
-    size += 4 + ids[i].length + 4 + 4 + 4 + 8 + 1;
+    size += 4 + ids[i].length + 4 + 4 + 4 + 8 + 8 + 1;
     size += track.times.length * 8 + track.times.length * track.values[0].length * 8;
     for (const curve2 of track.easings) size += 2 + curve2.args.length * 8;
-    if (size > 64 * 1024 * 1024) throw new Error("RESOURCE_LIMIT: binary plan exceeds 64 MiB");
+    if (size > MAX_BYTES)
+      throw new MotionWasmError(
+        "RESOURCE_LIMIT",
+        "plan exceeds the 64 MiB binary descriptor limit"
+      );
   }
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
@@ -605,7 +534,7 @@ function encodeNumericPlan(plan) {
     view.setFloat64(offset, value, true);
     offset += 8;
   };
-  bytes.set([68, 72, 77, 49]);
+  bytes.set([68, 72, 77, 50]);
   offset = 4;
   u32(NUMERIC_BINARY_VERSION);
   u32(plan.tracks.length);
@@ -617,12 +546,13 @@ function encodeNumericPlan(plan) {
     u32(track.values[0].length);
     u32(track.times.length);
     i32(track.repeat);
+    f64(track.delay);
     f64(track.repeatDelay);
     u8(directions.indexOf(track.direction));
     for (const time of track.times) f64(time);
     for (const value of track.values) for (const channel of value) f64(channel);
     for (const curve2 of track.easings) {
-      u8(kinds.indexOf(curve2.kind));
+      u8(easingCode(curve2.kind));
       u8(curve2.args.length);
       for (const arg of curve2.args) f64(arg);
     }
@@ -631,47 +561,96 @@ function encodeNumericPlan(plan) {
 }
 
 // src/backends/wasm.ts
-function createWasmRuntime(bindings, memory) {
-  if (bindings.version() !== NUMERIC_IR_VERSION)
-    throw new Error("Motion Wasm ABI version mismatch");
-  if (!memory || !memory.buffer) throw new Error("Motion Wasm memory is required");
+var WASM_ABI_VERSION = 2;
+var internals = /* @__PURE__ */ new WeakMap();
+function call(operation) {
+  try {
+    return operation();
+  } catch (error) {
+    throw toWasmError(error);
+  }
+}
+function createWasmRuntime(kernel) {
+  if (!kernel || typeof kernel.memory?.buffer?.byteLength !== "number" || typeof kernel.abi_version !== "function")
+    throw new MotionWasmError("ABI_MISMATCH", "Expected an initialized Motion Wasm kernel");
+  const reported = call(() => ({
+    abi: kernel.abi_version(),
+    ir: kernel.ir_version(),
+    binary: kernel.binary_version(),
+    easings: kernel.easing_kinds()
+  }));
+  if (reported.abi !== WASM_ABI_VERSION || reported.ir !== NUMERIC_IR_VERSION || reported.binary !== NUMERIC_BINARY_VERSION)
+    throw new MotionWasmError(
+      "ABI_MISMATCH",
+      `Motion Wasm kernel reports ABI ${reported.abi}, IR ${reported.ir}, binary ${reported.binary}; this package needs ABI ${WASM_ABI_VERSION}, IR ${NUMERIC_IR_VERSION}, binary ${NUMERIC_BINARY_VERSION}`
+    );
+  if (reported.easings !== easingTable)
+    throw new MotionWasmError(
+      "ABI_MISMATCH",
+      "Motion Wasm kernel has a different easing table than this package"
+    );
+  const { memory } = kernel;
   const evaluators = /* @__PURE__ */ new Set();
   let disposed = false;
-  return {
-    backend: "wasm",
-    abiVersion: 1,
-    createEvaluator(plan) {
-      if (disposed) throw new Error("Motion Wasm runtime is disposed");
-      const length = validateNumericPlan(plan);
-      const handle = bindings.create_binary ? bindings.create_binary(encodeNumericPlan(plan)) : bindings.create(JSON.stringify(plan));
-      let freed = false;
-      let view;
-      const evaluator = {
-        backend: "wasm",
-        length,
-        sample(ms) {
-          if (freed || disposed) throw new Error("Compiled evaluator is disposed");
-          if (!Number.isFinite(ms) || Math.abs(ms) > 1e15)
-            throw new Error("Compiled sample time must be finite and within \xB11e15ms");
-          bindings.sample(handle, ms);
-          const pointer = bindings.values_ptr(handle);
-          const count = bindings.values_len(handle);
-          if (count !== length || !Number.isSafeInteger(pointer) || pointer < 0 || pointer % 8 || pointer + count * 8 > memory.buffer.byteLength)
-            throw new Error("Motion Wasm returned an invalid output buffer");
-          if (!view || view.buffer !== memory.buffer || view.byteOffset !== pointer)
-            view = new Float64Array(memory.buffer, pointer, count);
-          return view;
-        },
-        dispose() {
-          if (freed) return;
-          freed = true;
-          view = void 0;
-          evaluators.delete(evaluator);
-          bindings.free(handle);
+  const createEvaluator = (plan) => {
+    if (disposed) throw new Error("Motion Wasm runtime is disposed");
+    const bytes = encodeNumericPlan(plan);
+    const length = plan.tracks.reduce((sum, track) => sum + track.values[0].length, 0);
+    const timings = plan.tracks.map(trackTiming);
+    const contentTimes = new Float64Array(timings.length);
+    const handle = call(() => kernel.create(bytes));
+    let pointer, count;
+    try {
+      pointer = call(() => kernel.values_ptr(handle));
+      count = call(() => kernel.values_len(handle));
+      if (count !== length || !Number.isSafeInteger(pointer) || pointer < 0 || pointer % 8 || pointer + count * 8 > memory.buffer.byteLength)
+        throw new MotionWasmError(
+          "INVALID_OUTPUT",
+          "Motion Wasm returned an invalid output buffer"
+        );
+    } catch (error) {
+      try {
+        kernel.free(handle);
+      } catch {
+      }
+      throw error;
+    }
+    let freed = false;
+    let view;
+    const evaluator = {
+      engine: "wasm",
+      length,
+      contentTimes,
+      sample(ms) {
+        if (freed || disposed) throw new Error("Compiled evaluator is disposed");
+        assertSampleTime(ms);
+        call(() => kernel.sample(handle, ms));
+        for (let index = 0; index < timings.length; index++)
+          contentTimes[index] = foldTime(timings[index], ms);
+        if (!view || view.buffer !== memory.buffer) {
+          if (pointer + count * 8 > memory.buffer.byteLength)
+            throw new MotionWasmError(
+              "INVALID_OUTPUT",
+              "Motion Wasm returned an invalid output buffer"
+            );
+          view = new Float64Array(memory.buffer, pointer, count);
         }
-      };
-      evaluators.add(evaluator);
-      return evaluator;
+        return view;
+      },
+      dispose() {
+        if (freed) return;
+        freed = true;
+        view = void 0;
+        evaluators.delete(evaluator);
+        call(() => kernel.free(handle));
+      }
+    };
+    evaluators.add(evaluator);
+    return evaluator;
+  };
+  const runtime = {
+    get disposed() {
+      return disposed;
     },
     dispose() {
       if (disposed) return;
@@ -687,21 +666,387 @@ function createWasmRuntime(bindings, memory) {
       if (errors.length) throw new AggregateError(errors, "Motion Wasm runtime cleanup failed");
     }
   };
+  internals.set(runtime, createEvaluator);
+  return Object.freeze(runtime);
 }
-async function loadWasmRuntime(load) {
-  const { bindings, memory } = await load();
-  return createWasmRuntime(bindings, memory);
+function createWasmEvaluator(runtime, plan) {
+  const create = internals.get(runtime);
+  if (!create) throw new TypeError("Expected a runtime from loadWasmRuntime()");
+  return create(plan);
+}
+async function loadWasmRuntime(source) {
+  let kernel;
+  try {
+    const loader = await import("@dhaakon/motion/wasm");
+    kernel = await loader.loadMotionWasm(source);
+  } catch (error) {
+    throw new MotionWasmError(
+      "LOAD_FAILED",
+      `Motion Wasm kernel failed to load: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    );
+  }
+  return createWasmRuntime(kernel);
+}
+
+// src/backends/compiler.ts
+var prepared = /* @__PURE__ */ new WeakMap();
+var TRACK_KEYS = /* @__PURE__ */ new Set([
+  "id",
+  "name",
+  "keyframes",
+  "frameRate",
+  "delay",
+  "repeat",
+  "repeatDelay",
+  "direction",
+  "easing"
+]);
+var KEYFRAME_KEYS = /* @__PURE__ */ new Set(["at", "value", "easing"]);
+var DIRECTIONS = ["normal", "reverse", "alternate", "alternate-reverse"];
+var MOVED_TRACK_KEYS = {
+  apply: "pass setters to createCompiledPlayer({ targets })",
+  target: "pass setters to createCompiledPlayer({ targets })",
+  fill: "a compiled group is one timeline item; pass fill to createCompiledPlayer({ fill })",
+  yoyo: "removed in 1.0; use direction: 'alternate'"
+};
+function curve(input) {
+  const resolved = resolveEasing2(input);
+  const description = serializeEasing(resolved);
+  let result;
+  if (description == null || typeof description === "function")
+    throw new HostOnly("easing is a JavaScript function");
+  if (typeof description === "string") {
+    if (resolveEasing2(description) !== resolved)
+      throw new HostOnly("easing name does not identify the supplied function");
+    if (description === "dhaakon") result = { kind: "cubicBezier", args: [0.16, 1, 0.3, 1] };
+    else if (easingCode(description) >= 0) result = { kind: description, args: [] };
+    else throw new HostOnly(`easing "${description}" is a registered JavaScript function`);
+  } else if (description[0] === "spring") {
+    const options = description[1] ?? {};
+    result = {
+      kind: "spring",
+      args: [options.stiffness ?? 170, options.damping ?? 26, options.mass ?? 1]
+    };
+  } else if (description[0] === "steps") {
+    result = { kind: "steps", args: [description[1], description[2] === "start" ? 1 : 0] };
+  } else result = { kind: description[0], args: description.slice(1) };
+  const problem = curveProblem(result.kind, result.args);
+  if (problem) throw new HostOnly(`${problem} for numeric execution`);
+  return Object.freeze({ kind: result.kind, args: Object.freeze([...result.args]) });
+}
+function snapshotEasing(input) {
+  if (!Array.isArray(input)) return input;
+  if (input[0] === "spring")
+    return Object.freeze(["spring", Object.freeze({ ...input[1] })]);
+  return Object.freeze([...input]);
+}
+function forTrack(label, work) {
+  try {
+    return work();
+  } catch (error) {
+    if (error instanceof Error && !(error instanceof HostOnly) && !error.message.startsWith(label))
+      error.message = `${label}: ${error.message}`;
+    throw error;
+  }
+}
+function compileTracks(inputs, options = {}) {
+  if (!Array.isArray(inputs))
+    throw new TypeError("compileTracks expects an array of track descriptions");
+  if (inputs.length > numericLimits.tracks)
+    throw new RangeError(
+      `compileTracks accepts at most ${numericLimits.tracks} tracks; got ${inputs.length}`
+    );
+  const diagnostics = [];
+  const entries = [];
+  const tracks = [];
+  const ids = /* @__PURE__ */ new Set();
+  const budget = { nodes: 4e6, characters: 16e6 };
+  const curves = /* @__PURE__ */ new Map();
+  const describe = (easing) => {
+    let known = curves.get(easing);
+    if (known === void 0) {
+      try {
+        known = curve(easing);
+      } catch (error) {
+        if (!(error instanceof HostOnly)) throw error;
+        known = error;
+      }
+      curves.set(easing, known);
+    }
+    if (known instanceof HostOnly) throw known;
+    return known;
+  };
+  let offset = 0, total = 0, keyScalars = 0;
+  for (const [index, input] of inputs.entries()) {
+    if (!input || typeof input !== "object" || typeof input.id !== "string" || !input.id.length)
+      throw new TypeError(`compileTracks: track ${index} needs a non-empty string id`);
+    const label = `compileTracks "${input.id}"`;
+    forTrack(label, () => {
+      const identity = idIdentity(input.id);
+      if (identity.bytes > numericLimits.idBytes)
+        throw new RangeError(
+          `id is ${identity.bytes} UTF-8 bytes; the limit is ${numericLimits.idBytes}`
+        );
+      if (ids.has(identity.key)) throw new Error("duplicate id; ids must be unique in a plan");
+      ids.add(identity.key);
+      for (const key of Object.keys(input)) {
+        if (TRACK_KEYS.has(key)) continue;
+        throw new TypeError(
+          `unknown option "${key}"${MOVED_TRACK_KEYS[key] ? ` (${MOVED_TRACK_KEYS[key]})` : ""}`
+        );
+      }
+      if (!Array.isArray(input.keyframes) || !input.keyframes.length)
+        throw new TypeError("needs at least one keyframe");
+      for (const key of input.keyframes) {
+        if (!key || typeof key !== "object")
+          throw new TypeError("every keyframe must be an object with `at` and `value`");
+        if (typeof key.at !== "number" && typeof key.at !== "string")
+          throw new TypeError("every keyframe needs a number or string `at`");
+        for (const name of Object.keys(key))
+          if (!KEYFRAME_KEYS.has(name)) throw new TypeError(`unknown keyframe option "${name}"`);
+      }
+      const direction = input.direction ?? "normal";
+      if (!DIRECTIONS.includes(direction))
+        throw new TypeError(
+          `direction must be one of ${DIRECTIONS.join(", ")}; got ${String(direction)}`
+        );
+      const repeat = input.repeat ?? 0;
+      assertRepeat(repeat, label);
+      const literals = [
+        ...input.keyframes.map((key) => key.at),
+        input.repeatDelay ?? 0,
+        input.delay ?? 0
+      ];
+      const rate = frameRate(
+        input.frameRate ?? (literals.some((literal) => typeof literal === "string" && literal.includes(";")) ? "29.97df" : 60)
+      );
+      const repeatDelay = parseTime(input.repeatDelay ?? 0, rate);
+      assertTime(repeatDelay, `${label} repeatDelay`);
+      const delay = parseTime(input.delay ?? 0, rate);
+      assertTime(delay, `${label} delay`);
+      const authored = Object.freeze({
+        ...input,
+        frameRate: input.frameRate && typeof input.frameRate === "object" ? Object.freeze({ ...input.frameRate }) : input.frameRate,
+        easing: snapshotEasing(input.easing),
+        keyframes: Object.freeze(
+          input.keyframes.map(
+            (key) => Object.freeze({
+              ...key,
+              value: snapshotValue(key.value, 0, /* @__PURE__ */ new Set(), budget),
+              easing: snapshotEasing(key.easing)
+            })
+          )
+        )
+      });
+      const keys = authored.keyframes.map((key) => ({ ...key, time: parseTime(key.at, rate) })).sort((a, b) => a.time - b.time);
+      for (const key of keys) assertTime(key.time, `${label} keyframe time`);
+      const duration = keys[keys.length - 1].time;
+      total = Math.max(total, cycleTotalDuration({ duration, delay, repeat, repeatDelay }));
+      let shape;
+      try {
+        if (keys.length > numericLimits.keys)
+          throw new HostOnly(
+            `${keys.length} keyframes; the numeric limit is ${numericLimits.keys}`
+          );
+        if (duration > numericLimits.time || delay > numericLimits.time || repeatDelay > numericLimits.time)
+          throw new HostOnly(`a time beyond the numeric limit of ${numericLimits.time} ms`);
+        if (repeat !== Infinity && repeat > numericLimits.repeat)
+          throw new HostOnly(`repeat ${repeat}; the numeric limit is ${numericLimits.repeat}`);
+        shape = compileShape(keys[0].value);
+        if (shape.width > numericLimits.width)
+          throw new HostOnly(
+            `${shape.width} numeric channels; the limit is ${numericLimits.width}`
+          );
+        const values = keys.map((key) => {
+          const flat = shape.flatten(key.value);
+          for (const number of flat)
+            if (!Number.isFinite(number) || Math.abs(number) > numericLimits.value)
+              throw new HostOnly(`a value beyond the numeric limit of \xB1${numericLimits.value}`);
+          return Object.freeze(flat);
+        });
+        const easings = keys.slice(1).map((key) => describe(key.easing ?? input.easing));
+        if (keyScalars + shape.width * keys.length > numericLimits.scalars || offset + shape.width > numericLimits.output)
+          throw new HostOnly(
+            `the plan exceeds ${numericLimits.scalars} key values or ${numericLimits.output} output values`
+          );
+        tracks.push(
+          Object.freeze({
+            id: input.id,
+            delay,
+            times: Object.freeze(keys.map((key) => key.time)),
+            values: Object.freeze(values),
+            easings: Object.freeze(easings),
+            repeat: repeat === Infinity ? -1 : repeat,
+            repeatDelay,
+            direction
+          })
+        );
+      } catch (error) {
+        if (!(error instanceof HostOnly)) throw error;
+        shape = void 0;
+        for (const key of keys.slice(1)) resolveEasing2(key.easing ?? input.easing);
+        diagnostics.push(Object.freeze({ id: input.id, reason: error.message }));
+      }
+      entries.push({ authored, sortedValues: keys.map((key) => key.value), shape, offset });
+      if (shape) {
+        keyScalars += shape.width * keys.length;
+        offset += shape.width;
+      }
+    });
+  }
+  if (options.requirePortable && diagnostics.length)
+    throw new Error(
+      `Portable compilation unavailable: ${diagnostics.map((item) => `${item.id}: ${item.reason}`).join("; ")}`
+    );
+  const ir = trustPlan(Object.freeze({ version: 2, tracks: Object.freeze(tracks) }));
+  const plan = Object.freeze({
+    portable: diagnostics.length === 0,
+    diagnostics: Object.freeze(diagnostics),
+    authored: Object.freeze(entries.map((entry) => entry.authored)),
+    totalDuration: total
+  });
+  prepared.set(plan, { entries, ir });
+  return plan;
+}
+function preparedPlan(plan) {
+  const found = prepared.get(plan);
+  if (!found)
+    throw new TypeError("Expected a plan from compileTracks(); compile the authored inputs again");
+  return found;
+}
+var PLAYER_KEYS = /* @__PURE__ */ new Set(["engine", "runtime", "targets", "fill", "name"]);
+var RENAMED_PLAYER_KEYS = { backend: "engine", bindings: "targets" };
+var detach = (value) => value !== null && typeof value === "object" && Object.isFrozen(value) ? cloneValue(value) : value;
+function createCompiledPlayer(plan, options = {}) {
+  const { entries, ir } = preparedPlan(plan);
+  for (const key of Object.keys(options)) {
+    if (!PLAYER_KEYS.has(key))
+      throw new TypeError(
+        `createCompiledPlayer: unknown option "${key}"${RENAMED_PLAYER_KEYS[key] ? ` (renamed "${RENAMED_PLAYER_KEYS[key]}")` : ""}`
+      );
+  }
+  const requested = options.engine ?? "auto";
+  if (requested !== "auto" && requested !== "js" && requested !== "wasm")
+    throw new TypeError(
+      `createCompiledPlayer: engine must be 'auto', 'js' or 'wasm'; got ${String(requested)}`
+    );
+  const known = new Set(entries.map((entry) => entry.authored.id));
+  for (const id of Object.keys(options.targets ?? {})) {
+    if (!known.has(id)) throw new TypeError(`createCompiledPlayer: targets has no track "${id}"`);
+    if (typeof options.targets[id] !== "function")
+      throw new TypeError(`createCompiledPlayer: target "${id}" must be a function`);
+  }
+  if (options.runtime?.disposed && requested !== "js")
+    throw new Error("createCompiledPlayer: the supplied Wasm runtime is disposed");
+  if (requested === "wasm") {
+    if (!options.runtime)
+      throw new Error("createCompiledPlayer: engine 'wasm' needs a runtime from loadWasmRuntime()");
+    if (!plan.portable)
+      throw new Error(
+        `createCompiledPlayer: engine 'wasm' needs a portable plan; ${plan.diagnostics.map((item) => `${item.id}: ${item.reason}`).join("; ")}`
+      );
+  }
+  const diagnostics = [...plan.diagnostics];
+  let evaluator;
+  if (plan.portable) {
+    if (options.runtime && requested !== "js") {
+      try {
+        evaluator = createWasmEvaluator(options.runtime, ir);
+      } catch (error) {
+        if (requested === "wasm" || error instanceof TypeError) throw error;
+        const failure = toWasmError(error);
+        diagnostics.push(
+          Object.freeze({
+            id: "*",
+            reason: `Wasm kernel could not create this plan (${failure.code}: ${failure.message}); compiled JavaScript selected`
+          })
+        );
+      }
+    }
+    evaluator ??= createJsEvaluator(ir);
+  } else if (options.runtime && requested !== "js") {
+    diagnostics.push(
+      Object.freeze({
+        id: "*",
+        reason: "the plan is not portable; the supplied Wasm runtime is not used"
+      })
+    );
+  }
+  const values = /* @__PURE__ */ new Map();
+  for (const entry of entries) values.set(entry.authored.id, cloneValue(entry.sortedValues[0]));
+  const targets = entries.map(
+    (entry) => Object.hasOwn(options.targets ?? {}, entry.authored.id) ? options.targets[entry.authored.id] : void 0
+  );
+  let disposed = false, sampling = false;
+  const host = evaluator ? [] : entries.map((entry, i) => {
+    const { id, ...description } = entry.authored;
+    return new Track({
+      ...description,
+      apply(value, ctx) {
+        if (disposed) return;
+        const sampled = detach(value);
+        values.set(id, sampled);
+        targets[i]?.(sampled, ctx);
+      }
+    });
+  });
+  return {
+    kind: "compiled",
+    name: options.name,
+    fill: options.fill,
+    totalDuration: plan.totalDuration,
+    engine: evaluator?.engine ?? "host",
+    diagnostics: Object.freeze(diagnostics),
+    sampleAt(ms, context) {
+      if (disposed) throw new Error("Compiled player is disposed");
+      if (sampling)
+        throw new Error(
+          "Reentrant compiled sampling is not supported; use ordinary Track and Timeline objects for that"
+        );
+      assertSampleTime(ms);
+      sampling = true;
+      try {
+        if (!evaluator) {
+          for (const track of host) {
+            if (disposed) break;
+            track.sampleAt(ms, context);
+          }
+          return;
+        }
+        const numeric = evaluator.sample(ms);
+        const times = evaluator.contentTimes;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const keyTimes = ir.tracks[i].times;
+          const time = times[i];
+          const value = time <= keyTimes[0] ? cloneValue(entry.sortedValues[0]) : time >= keyTimes[keyTimes.length - 1] ? cloneValue(entry.sortedValues[keyTimes.length - 1]) : entry.shape.materialize(numeric, entry.offset);
+          values.set(entry.authored.id, value);
+        }
+        for (let i = 0; i < entries.length && !disposed; i++)
+          targets[i]?.(values.get(entries[i].authored.id), context);
+      } finally {
+        sampling = false;
+      }
+    },
+    get(id) {
+      return values.get(id);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      try {
+        evaluator?.dispose();
+      } finally {
+        values.clear();
+      }
+    }
+  };
 }
 export {
-  NUMERIC_BINARY_VERSION,
-  NUMERIC_IR_VERSION,
+  MotionWasmError,
   compileTracks,
   createCompiledPlayer,
-  createJsEvaluator,
-  createWasmRuntime,
-  encodeNumericPlan,
-  loadWasmRuntime,
-  numericLimits,
-  validateNumericPlan
+  loadWasmRuntime
 };
 //# sourceMappingURL=compiled.js.map

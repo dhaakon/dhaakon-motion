@@ -6,9 +6,17 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["json"]
+json = ["motion-ir/json"]
+
 [dependencies]
 motion-ir.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
 serde_json.workspace = true
+
+[[example]]
+name = "sample"
+required-features = ["json"]

@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Types, lint, tests, package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm test
+      - run: npm run build
+      # dist/ is committed: a change to src/ without a rebuild fails here.
+      - name: Committed build matches the source
+        run: git diff --exit-code -- dist
+      - run: npm run test:dist
+      # Packs the tarball, checks type resolution for ESM and CommonJS consumers, and
+      # installs it into a clean project.
+      - run: npm run check:package
+
+  wasm:
+    name: Rust kernel and Wasm artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # The project keeps its pinned Rust toolchain and wasm-bindgen under .tools/.
+      - uses: actions/cache@v4
+        with:
+          path: .tools
+          key: rust-tools-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'scripts/setup-rust.mjs') }}
+      - run: npm run rust:setup
+      # The committed binary must be byte-for-byte what the committed Rust source builds.
+      - run: npm run verify:wasm -- --rebuild
+      - run: npm run test:rust
+      - run: npm run test:wasm
+
+  docs:
+    name: Docs build, samples and browser checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Every TypeScript sample in the README and the guides is compiled against the source.
+      - run: npm run docs:samples
+      - run: npm run docs:check
+      - name: Smoke test every route in headless Chrome
+        run: npm run docs:smoke
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+      - name: Packed tarball in Node and Chrome
+        run: npm run build && npm run test:packed-engine
+        env:
+          CHROME_PATH: /usr/bin/google-chrome

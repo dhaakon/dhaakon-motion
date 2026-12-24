@@ -44,7 +44,7 @@ test('a cue at the end of a repeating timeline fires exactly once per lap', () =
 });
 
 test('a yoyo timeline reports content direction on alternate laps and reverse scrubs', () => {
-  const timeline = new Timeline({ repeat: 1, yoyo: true })
+  const timeline = new Timeline({ repeat: 1, direction: 'alternate' })
     .add(new Tween({ from: 0, to: 1, duration: 100 }), 0);
   const directions: number[] = [];
   timeline.cue('mid', 50, (event) => directions.push(event.direction));

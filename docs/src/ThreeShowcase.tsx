@@ -252,7 +252,7 @@ export function ThreeShowcase() {
 
     const sequence = new Timeline({
       repeat: Infinity,
-      yoyo: true,
+      direction: 'alternate',
       onUpdate: (time, progress) => {
         uniforms.uTime.value = time / 1000;
         shell.rotation.y = time * 0.00024;
@@ -317,7 +317,7 @@ export function ThreeShowcase() {
     new Transport({ root: sequence, duration: SHOW_DURATION * 2, loop: [0, SHOW_DURATION * 2] });
     timelineRef.current = sequence;
     reversedRef.current = false;
-    sequence.render(reducedMotion ? SHOW_DURATION * 0.62 : 0);
+    sequence.sampleAt(reducedMotion ? SHOW_DURATION * 0.62 : 0);
     resize();
     if (reducedMotion) setStatus('reduced');
     else { sequence.play(); setStatus('playing'); }

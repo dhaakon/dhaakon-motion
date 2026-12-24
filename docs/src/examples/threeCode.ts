@@ -35,7 +35,7 @@ function ThreeProductionSequence() {
 
     const show = new Timeline({
       repeat: Infinity,
-      yoyo: true,
+      direction: 'alternate',
       onUpdate: () => renderer.render(scene, camera)
     }).add(new Tween({
       from: frame.get(),

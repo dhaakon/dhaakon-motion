@@ -3,7 +3,7 @@ import { test, expect, vi } from 'vitest';
 import { render, act } from '@testing-library/react';
 import {
   Transport, Sequence, Track, Tween, Cue, Marker, Region,
-  useTransport, useCue, usePlayhead, useSceneState, useTransportState,
+  MotionConfig, useTransport, useCue, usePlayhead, useSceneState, useTransportState,
 } from '@dhaakon/motion/react';
 import { MotionValue, Transport as CoreTransport } from '@dhaakon/motion';
 import { createTestScheduler } from '@dhaakon/motion/testing';
@@ -75,6 +75,13 @@ test('<Sequence> registers its children in declaration order, matching an impera
   const inspected = transport.root.inspect();
   const showNode = inspected.children[0];
   expect(showNode.children.map((child) => child.start)).toEqual([0, 100, 200]);
+});
+
+test('<Sequence> given a removed option names its replacement', () => {
+  const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+  // Regression: a type error, but silently ignored in plain JavaScript.
+  expect(() => render(<Transport><Sequence {...({ yoyo: true } as object)}><Tween target={() => {}} from={0} to={1} /></Sequence></Transport>)).toThrow(/Sequence option "yoyo" was removed in 1\.0; use direction: 'alternate'/);
+  quiet.mockRestore();
 });
 
 test('declarative Tween timing fields inherit the nearest Transport frame rate', async () => {
@@ -344,4 +351,66 @@ test('useTransportState updates only when state/rate/duration/frameRate actually
   act(() => { transport.pause(); });
   expect(renders).toBe(afterPlay + 1);
   expect(seenStates.at(-1)).toBe('paused');
+});
+
+test.each([[true], [[0, 100]], [undefined]] as const)('reduced motion parks a transport with loop=%j on its last instant, not on its first', async (loop) => {
+  const { driver, scheduler } = createTestScheduler();
+  const value = new MotionValue<number>(0); let seen: CoreTransport | null = null;
+  const tree = (reducedMotion: 'always' | 'never') => (
+    <MotionConfig reducedMotion={reducedMotion}>
+      <Transport scheduler={scheduler} loop={loop as [number, number]} autoplay>
+        <Tween target={value} from={0} to={1} duration={100} easing="linear" />
+        <Probe onTransport={(transport) => { seen = transport; }} />
+      </Transport>
+    </MotionConfig>
+  );
+  const view = render(tree('always'));
+  await flush();
+  expect([seen!.state, seen!.time, value.get()]).toEqual(['idle', 100, 1]);
+  // The loop is still set: it plays on, and round, once motion is allowed.
+  view.rerender(tree('never')); await flush();
+  act(() => { driver.advance(30); });
+  expect([seen!.state, Math.round(seen!.time)]).toEqual(['playing', 30]);
+  act(() => { driver.advance(100); });
+  expect(seen!.state).toBe(loop ? 'playing' : 'finished');
+});
+
+test.each([[false], [true]])('a <Cue at={0}> fires as an autoplay transport starts, once (StrictMode: %s)', async (strict) => {
+  const { driver, scheduler } = createTestScheduler(); const fired: string[] = [];
+  const Wrapper = strict ? React.StrictMode : React.Fragment;
+  const tree = (label: string) => (
+    <Wrapper>
+      <Transport scheduler={scheduler} autoplay respectReducedMotion={false}>
+        <Tween target={() => {}} from={0} to={1} duration={100} />
+        <Cue name="zero" at={0} onFire={(event) => { fired.push(`zero ${event.direction}`); }} />
+        <Cue name={label} at={50} onFire={() => { fired.push(label); }} />
+      </Transport>
+    </Wrapper>
+  );
+  const view = render(tree('middle')); await flush();
+  act(() => { driver.advance(16); });
+  expect(fired).toEqual(['zero 1']);
+  // A rebuild on the way re-registers everything; what has fired stays fired.
+  view.rerender(tree('renamed')); await flush();
+  act(() => { driver.advance(16); driver.advance(100); });
+  expect(fired).toEqual(['zero 1', 'renamed']);
+});
+
+test('<Tween> calls onStart and onComplete as the playhead passes, and a rebuild does not repeat them', async () => {
+  const { driver, scheduler } = createTestScheduler(); const log: string[] = [];
+  const tree = (to: number) => (
+    <Transport scheduler={scheduler} autoplay respectReducedMotion={false}>
+      <Tween target={() => {}} from={0} to={1} duration={100} name="first" onStart={(tween) => { log.push(`${tween.name} start ${to}`); }} onComplete={(tween) => { log.push(`${tween.name} end ${to}`); }} />
+      <Tween target={() => {}} from={0} to={to} duration={100} onComplete={() => { log.push('second end'); }} />
+    </Transport>
+  );
+  const view = render(tree(1)); await flush();
+  act(() => { driver.advance(16); driver.advance(34); });
+  expect(log).toEqual(['first start 1']);
+  view.rerender(tree(2)); await flush();
+  act(() => { driver.advance(60); });
+  expect(log).toEqual(['first start 1', 'first end 2']); // the handler of the latest render
+  view.rerender(tree(3)); await flush();
+  act(() => { driver.advance(200); });
+  expect(log).toEqual(['first start 1', 'first end 2', 'second end']);
 });

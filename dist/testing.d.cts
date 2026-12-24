@@ -27,8 +27,8 @@ declare function createTestScheduler(): {
 /**
  * Swap the shared global `scheduler`'s driver for the duration of a test, so
  * code that uses `motion.*`, `useTween`, or any other consumer of the default
- * scheduler becomes deterministic. Returns a function that restores the
- * scheduler's previous driver.
+ * scheduler becomes deterministic. Lag smoothing is off meanwhile, so a step of
+ * any length is taken whole. `restore` puts both back.
  */
 declare function installFrameDriver(driver?: ManualDriver): {
     driver: ManualDriver;
@@ -44,10 +44,10 @@ declare function runUntil(driver: ManualDriver, predicate: () => boolean, option
     frameRate?: FrameRateInput;
 }): void;
 /**
- * Sample every `Tween` in a timeline's tree at each of `times` (absolute, or
- * any `TimeInput` form given `frameRateInput`/the timeline's own frame rate),
- * keyed by name (or a positional path when unnamed). A stopgap until phase 5's
- * bound `Track`/cue-sheet targets make named sampling exact.
+ * Sample every item that has a value (`Tween`, `Track`, spring, inertia) in a
+ * timeline's tree at each of `times` (absolute, or any `TimeInput` form given
+ * `frameRateInput`/the timeline's own frame rate), keyed by name, or by a
+ * positional path when unnamed.
  */
 declare function sample(timeline: Timeline, times: TimeInput[], frameRateInput?: FrameRateInput): Array<{
     time: number;
@@ -107,31 +107,42 @@ declare class FakeAudioParam {
         value: number;
         time: number;
     }>;
+    constructor(value?: number);
     linearRampToValueAtTime(value: number, time: number): void;
     setTargetAtTime(value: number, time: number): void;
 }
-declare class FakeGainNode {
-    gain: FakeAudioParam;
-    connect(): this;
+/** What every fake node has: the context that made it, and the nodes it is connected to. */
+declare class FakeAudioNode {
+    readonly context?: FakeAudioContext | undefined;
+    outputs: unknown[];
+    constructor(context?: FakeAudioContext | undefined);
+    connect<T>(target: T): T;
     disconnect(): void;
 }
-declare class FakeBufferSource {
+declare class FakeGainNode extends FakeAudioNode {
+    gain: FakeAudioParam;
+}
+declare class FakeBufferSource extends FakeAudioNode {
     buffer: unknown;
     loop: boolean;
     playbackRate: FakeAudioParam;
     started: boolean;
     stopped: boolean;
+    /** The `when` and `offset` given to `start()`, in seconds. */
     startTime: number;
     startOffset: number;
-    connect(): this;
-    disconnect(): void;
-    start(when?: number, offset?: number): void;
-    stop(): void;
+    /** The `duration` given to `start()`, in seconds of buffer content. `undefined` when none was: the source plays until its buffer ends, or for ever if it loops. */
+    startDuration: number | undefined;
+    /** The context time `stop()` takes effect at: its `when`, or the context's current time if that is later. `undefined` until `stop()` is called. */
+    stopTime: number | undefined;
+    start(when?: number, offset?: number, duration?: number): void;
+    stop(when?: number): void;
 }
 declare class FakeAudioContext {
     currentTime: number;
     state: 'running' | 'suspended' | 'closed';
-    destination: {};
+    destination: FakeAudioNode;
+    /** Every buffer source created, in order. */
     sources: FakeBufferSource[];
     createBufferSource(): FakeBufferSource;
     createGain(): FakeGainNode;
@@ -161,8 +172,13 @@ declare class FakeMIDIOutput {
         timestamp?: number;
     }>;
     send(data: number[] | Uint8Array, timestamp?: number): void;
+    /**
+     * `[channel, note]` for each note a device on this port would still be sounding: one that was
+     * sent a note-on and has not had a note-off for each since. Reads one message per `send()`.
+     */
+    get notesOn(): Array<[channel: number, note: number]>;
 }
 /** A fake `MIDIOutput` for testing `midiOutput`/`noteCue`: recorded sends land in `.sent`. */
 declare function fakeMidiPort(): FakeMIDIOutput;
 
-export { FakeAudioContext, FakeAudioParam, FakeBufferSource, FakeGainNode, FakeMIDIOutput, FakeOfflineAudioContext, ManualDriver, type TestPointerOptions, createTestScheduler, expectSample, fakeAudioBuffer, fakeAudioContext, fakeMidiPort, fakeOfflineAudioContext, fling, installFrameDriver, installPointerEvents, measureLatency, pointer, recordValues, replayGesture, runUntil, sample, snapshotTimeline, stepFrames, stroke };
+export { FakeAudioContext, FakeAudioNode, FakeAudioParam, FakeBufferSource, FakeGainNode, FakeMIDIOutput, FakeOfflineAudioContext, ManualDriver, type TestPointerOptions, createTestScheduler, expectSample, fakeAudioBuffer, fakeAudioContext, fakeMidiPort, fakeOfflineAudioContext, fling, installFrameDriver, installPointerEvents, measureLatency, pointer, recordValues, replayGesture, runUntil, sample, snapshotTimeline, stepFrames, stroke };

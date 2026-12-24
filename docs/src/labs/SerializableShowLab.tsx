@@ -10,7 +10,7 @@ import {
 import { control } from '../components/Demo';
 
 const productionSheet = `{
-  "$schema": "dhaakon-motion/cue-sheet/1",
+  "$schema": "dhaakon-motion/cue-sheet/2",
   "name": "VP Stage / Scene 12",
   "frameRate": 24,
   "markers": [{ "name": "top", "at": "0f" }, { "name": "take", "at": "36f" }],
@@ -45,7 +45,7 @@ function SerializableShowLab() {
       const captured = captureScene(scene);
       const roundtrip = saveSheet(timeline);
       setReport(
-        `${timeline.toAscii({ width: 27 })}\n\nSCENE STATE\n${JSON.stringify(captured, null, 2)}\n\nROUND-TRIP: ${roundtrip.items.length} root item(s)`,
+        `${timeline.toAscii({ width: 27 })}\n\nSCENE STATE\n${JSON.stringify(captured, null, 2)}\n\nROUND-TRIP: ${roundtrip.$schema} · ${roundtrip.items.length} root item(s)`,
       );
       setError('');
       const t = new Transport({ root: timeline, frameRate: 24, loop: true });
@@ -72,7 +72,9 @@ function SerializableShowLab() {
         <div className="scene-card" style={{ filter: `brightness(${exposure})` }}>
           <i style={{ transform: `translateX(${Math.min(130, x * 0.6)}px)` }}>SCENE 12</i>
         </div>
-        <pre className={error ? 'error' : ''}>{error || report}</pre>
+        <pre className={error ? 'error' : ''} tabIndex={0}>
+          {error || report}
+        </pre>
         <div className="lab-controls">
           {control('Validate · load · round-trip', load, true)}
           {control('Export JSON', () => navigator.clipboard?.writeText(source))}

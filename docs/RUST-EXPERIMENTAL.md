@@ -19,19 +19,22 @@ own code, see [the compiled engine guide](COMPILED-ENGINE.md).
    Target fps is not measured display fps. These exploratory timings are not a
    benchmark for production backend promotion.
 3. **Random-access conformance**: all 720 vector-score frames, sequential, reverse
-   and permuted. Compares every numeric IR channel with a scaled tolerance of
-   `1e-9`, using the actual Rust/Wasm evaluator and independent JS reference.
-   This is state verification, not pixel, audio or MP4 equivalence.
+   and permuted. Through the public API, it samples the same plan on the compiled
+   JavaScript engine and on the actual Rust/Wasm kernel and compares every value
+   each hands to the renderer: numbers with a scaled tolerance of `1e-9`, colours
+   and lengths as exact strings. This is state verification, not pixel, audio or
+   MP4 equivalence.
 
 ## Ownership and loading
 
 The route is lazy; its styles and code do not enter the overview's initial import
-closure. `Load Rust / Wasm` explicitly loads the generated bindings and the
-hashed 183,156-byte binary. The overview and an untouched experimental route
-fetch no Wasm. A failed load leaves the JS study available and permits retry.
+closure. `Load Rust / Wasm` calls `loadWasmRuntime()`, which loads the package's
+loader chunk and the hashed 69,365-byte binary. The overview and an untouched
+experimental route fetch no Wasm. A failed load leaves the JS study available
+and permits retry.
 
-Only the generated module initialization promise is cached. Every mounted page
-owns a fresh disposable runtime wrapper; every live lab owns its players and
+The package's loader keeps one kernel instance per page. Every mounted page
+owns a fresh disposable runtime; every live lab owns its players and
 clock. Late initialization after navigation disposes the unclaimed runtime.
 Verification is chunked, cancellable and releases its evaluator in `finally`.
 DemoViewport unmounts continuous studies offscreen, while hidden or on suspension.
@@ -46,10 +49,10 @@ shared-memory, native scene renderer or native video export is implied.
 | Concern                            | Source                                                          |
 | ---------------------------------- | --------------------------------------------------------------- |
 | Lazy route and page ownership      | `docs/src/pages/RustExperimentalPage.tsx`, `docs/src/routes.ts` |
-| Explicit module initialization     | `docs/src/labs/rust/runtime.ts`                                 |
+| Explicit kernel loading            | `docs/src/labs/rust/runtime.ts`                                 |
 | Vector authoring and host renderer | `docs/src/labs/rust/score.ts`, `ScoreScene.tsx`, `ScoreLab.tsx` |
 | Point authoring and comparison     | `docs/src/labs/rust/batch.ts`, `BatchLab.tsx`                   |
-| Cancellable numeric conformance    | `docs/src/labs/rust/verification.ts`                            |
+| Cancellable engine conformance     | `docs/src/labs/rust/verification.ts`                            |
 | Browser integration and failures   | `docs/scripts/verify-rust.mjs`                                  |
 
 ```sh
@@ -61,8 +64,9 @@ DOCS_URL=https://motion.dhaakon.com node docs/scripts/verify-rust.mjs
 DOCS_URL=https://motion.dhaakon.com npm run docs:smoke
 ```
 
-The browser verifier checks actual Wasm bytes/MIME/hash, opt-in loading,
-frame controls, all-frame numerical comparisons, every point-count tier,
+The browser verifier checks actual Wasm bytes/MIME/hash against
+`wasm/manifest.json`, opt-in loading,
+frame controls, all-frame engine comparisons, every point-count tier,
 both timebases, reduced motion, failed loading/retry, late loading after
 navigation, and callback cleanup. Screenshots and JSON reports belong in
 ignored `test-results/`. Existing SVG/MP4 decoded-image verification remains
@@ -70,8 +74,9 @@ a separate check and the offline master is unchanged by this page.
 
 ## Installing
 
-Since 0.8.0 the `/compiled` entry and its Wasm artifacts ship in the regular
-`@dhaakon/motion` package on npm. They remain opt-in: you import
-`@dhaakon/motion/compiled` yourself and provide an initialized runtime for
-`backend: 'wasm'`. Ordinary root/React imports neither fetch nor initialize
-WebAssembly.
+The `/compiled` entry and its one Wasm binary ship in the regular
+`@dhaakon/motion` package on npm. They remain opt-in and experimental: you import
+`@dhaakon/motion/compiled` yourself and call `loadWasmRuntime()` to use the
+kernel. Ordinary root/React imports neither fetch nor initialize WebAssembly.
+The labs use only that public entry; the route's source is the integration
+example.

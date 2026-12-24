@@ -1,7 +1,85 @@
 //! Pure numeric sampling shared by native and Wasm. No clock, renderer or host callbacks.
 //! Successful warm sampling does not allocate and writes one retained f64 output buffer.
+//!
+//! Lap folding and the polynomial easings below are written operation for operation
+//! like `src/cycle.ts` and `src/easing.ts`. They use only correctly rounded IEEE
+//! operations (no `powi`, no fused multiply-add), so those results are bit-identical
+//! to the JavaScript engines. `spring` calls `exp`/`sin`/`cos`, whose last bits are
+//! library-defined: it is compared with a tolerance, not bit for bit.
 
-use motion_ir::{Direction, Error, Plan};
+use motion_ir::{Direction, EasingKind, Error, Plan, ValidPlan};
+
+/// Relative tolerance for deciding that a time sits exactly on a lap boundary.
+const LAP_EPSILON: f64 = 1e-9;
+/// Within this band of critical damping the three closed forms agree to float precision.
+const CRITICAL_BAND: f64 = 1e-7;
+
+/// Which lap `active` falls in: `lapIndex` in `src/cycle.ts`. Laps are half-open, and a
+/// time within float error of a boundary belongs to the lap that starts there.
+fn lap_index(active: f64, cycle: f64) -> f64 {
+    let quotient = active / cycle;
+    let floor = quotient.floor();
+    // `Math.round` for a non-negative quotient: halves round up. The subtraction is exact.
+    let nearest = if quotient - floor >= 0.5 {
+        floor + 1.0
+    } else {
+        floor
+    };
+    if (quotient - nearest).abs() <= LAP_EPSILON * nearest.max(1.0) {
+        nearest
+    } else {
+        floor
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Spring {
+    Under { omega: f64, ratio: f64, damped: f64 },
+    Critical { omega: f64 },
+    Over { slow: f64, fast: f64 },
+}
+
+impl Spring {
+    fn new(stiffness: f64, damping: f64, mass: f64) -> Self {
+        let omega = (stiffness / mass).sqrt();
+        let ratio = damping / (2.0 * (stiffness * mass).sqrt());
+        if ratio < 1.0 - CRITICAL_BAND {
+            Self::Under {
+                omega,
+                ratio,
+                damped: omega * (1.0 - ratio * ratio).sqrt(),
+            }
+        } else if ratio > 1.0 + CRITICAL_BAND {
+            // Overdamped: two real decay rates, the slower of which dominates the approach.
+            // The slow rate is written as a quotient: the difference it equals cancels to
+            // zero once the ratio is very large. Same expressions as src/easing.ts.
+            let root = (ratio * ratio - 1.0).sqrt();
+            Self::Over {
+                slow: -omega / (ratio + root),
+                fast: -omega * (ratio + root),
+            }
+        } else {
+            Self::Critical { omega }
+        }
+    }
+
+    fn response(self, t: f64) -> f64 {
+        match self {
+            Self::Under {
+                omega,
+                ratio,
+                damped,
+            } => {
+                1.0 - (-ratio * omega * t).exp()
+                    * ((damped * t).cos() + (ratio * omega / damped) * (damped * t).sin())
+            }
+            Self::Over { slow, fast } => {
+                1.0 - (fast * (slow * t).exp() - slow * (fast * t).exp()) / (fast - slow)
+            }
+            Self::Critical { omega } => 1.0 - (-omega * t).exp() * (1.0 + omega * t),
+        }
+    }
+}
 
 enum Curve {
     Linear,
@@ -16,72 +94,44 @@ enum Curve {
     InOutQuart,
     OutBack,
     Bezier([f64; 4]),
-    Spring {
-        omega: f64,
-        ratio: f64,
-        damped: f64,
-        end: f64,
-    },
-    Steps {
-        count: f64,
-        start: bool,
-    },
+    Spring { spring: Spring, end: f64 },
+    Steps { count: f64, start: bool },
 }
 
-fn spring_response(t: f64, omega: f64, ratio: f64, damped: f64) -> f64 {
-    if ratio < 1.0 {
-        1.0 - (-ratio * omega * t).exp()
-            * ((damped * t).cos() + (ratio * omega / damped) * (damped * t).sin())
-    } else {
-        1.0 - (-omega * t).exp() * (1.0 + omega * t)
-    }
+fn bezier(a: f64, b: f64, t: f64) -> f64 {
+    let u = 1.0 - t;
+    3.0 * a * (u * u) * t + 3.0 * b * u * (t * t) + t * t * t
 }
 
 impl Curve {
     fn compile(easing: motion_ir::Easing) -> Self {
-        match easing.kind.as_str() {
-            "linear" => Self::Linear,
-            "easeInQuad" => Self::InQuad,
-            "easeOutQuad" => Self::OutQuad,
-            "easeInOutQuad" => Self::InOutQuad,
-            "easeInCubic" => Self::InCubic,
-            "easeOutCubic" => Self::OutCubic,
-            "easeInOutCubic" => Self::InOutCubic,
-            "easeInQuart" => Self::InQuart,
-            "easeOutQuart" => Self::OutQuart,
-            "easeInOutQuart" => Self::InOutQuart,
-            "easeOutBack" => Self::OutBack,
-            "dhaakon" => Self::Bezier([0.16, 1.0, 0.3, 1.0]),
-            "cubicBezier" => Self::Bezier([
-                easing.args[0],
-                easing.args[1],
-                easing.args[2],
-                easing.args[3],
-            ]),
-            "steps" => Self::Steps {
-                count: easing.args[0],
-                start: easing.args[1] == 1.0,
+        let args = easing.args.as_slice();
+        match easing.kind {
+            EasingKind::Linear => Self::Linear,
+            EasingKind::EaseInQuad => Self::InQuad,
+            EasingKind::EaseOutQuad => Self::OutQuad,
+            EasingKind::EaseInOutQuad => Self::InOutQuad,
+            EasingKind::EaseInCubic => Self::InCubic,
+            EasingKind::EaseOutCubic => Self::OutCubic,
+            EasingKind::EaseInOutCubic => Self::InOutCubic,
+            EasingKind::EaseInQuart => Self::InQuart,
+            EasingKind::EaseOutQuart => Self::OutQuart,
+            EasingKind::EaseInOutQuart => Self::InOutQuart,
+            EasingKind::EaseOutBack => Self::OutBack,
+            EasingKind::CubicBezier => Self::Bezier([args[0], args[1], args[2], args[3]]),
+            EasingKind::Steps => Self::Steps {
+                count: args[0],
+                start: args[1] == 1.0,
             },
-            "spring" => {
-                let stiffness = easing.args[0];
-                let damping = easing.args[1];
-                let mass = easing.args[2];
-                let omega = (stiffness / mass).sqrt();
-                let ratio = damping / (2.0 * (stiffness * mass).sqrt());
-                let damped = if ratio < 1.0 {
-                    omega * (1.0 - ratio * ratio).sqrt()
-                } else {
-                    0.0
-                };
-                let end = spring_response(1.0, omega, ratio, damped);
+            EasingKind::Spring => {
+                let spring = Spring::new(args[0], args[1], args[2]);
+                let end = spring.response(1.0);
                 Self::Spring {
-                    omega,
-                    ratio,
-                    damped,
-                    end: if end == 0.0 { 1.0 } else { end },
+                    spring,
+                    // JavaScript's `response(1) || 1`: zero and NaN both fall back to 1.
+                    end: if end == 0.0 || end.is_nan() { 1.0 } else { end },
                 }
             }
-            _ => unreachable!("only validated easing descriptors are compiled"),
         }
     }
 
@@ -94,39 +144,46 @@ impl Curve {
                 if t < 0.5 {
                     2.0 * t * t
                 } else {
-                    1.0 - (-2.0 * t + 2.0).powi(2) / 2.0
+                    let u = -2.0 * t + 2.0;
+                    1.0 - u * u / 2.0
                 }
             }
-            Self::InCubic => t.powi(3),
-            Self::OutCubic => 1.0 - (1.0 - t).powi(3),
+            Self::InCubic => t * t * t,
+            Self::OutCubic => {
+                let u = 1.0 - t;
+                1.0 - u * u * u
+            }
             Self::InOutCubic => {
                 if t < 0.5 {
-                    4.0 * t.powi(3)
+                    4.0 * t * t * t
                 } else {
-                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                    let u = -2.0 * t + 2.0;
+                    1.0 - u * u * u / 2.0
                 }
             }
-            Self::InQuart => t.powi(4),
-            Self::OutQuart => 1.0 - (1.0 - t).powi(4),
+            Self::InQuart => t * t * t * t,
+            Self::OutQuart => {
+                let u = 1.0 - t;
+                1.0 - u * u * u * u
+            }
             Self::InOutQuart => {
                 if t < 0.5 {
-                    8.0 * t.powi(4)
+                    8.0 * t * t * t * t
                 } else {
-                    1.0 - (-2.0 * t + 2.0).powi(4) / 2.0
+                    let u = -2.0 * t + 2.0;
+                    1.0 - u * u * u * u / 2.0
                 }
             }
-            Self::OutBack => 1.0 + 2.70158 * (t - 1.0).powi(3) + 1.70158 * (t - 1.0).powi(2),
+            Self::OutBack => {
+                let u = t - 1.0;
+                1.0 + 2.70158 * u * u * u + 1.70158 * u * u
+            }
             Self::Bezier([x1, y1, x2, y2]) => {
-                let sample = |a: f64, b: f64, value: f64| {
-                    3.0 * a * (1.0 - value).powi(2) * value
-                        + 3.0 * b * (1.0 - value) * value.powi(2)
-                        + value.powi(3)
-                };
                 let mut low = 0.0;
                 let mut high = 1.0;
                 let mut value = t;
                 for _ in 0..12 {
-                    let estimate = sample(x1, x2, value);
+                    let estimate = bezier(x1, x2, value);
                     if (estimate - t).abs() < 0.0001 {
                         break;
                     }
@@ -137,14 +194,9 @@ impl Curve {
                     }
                     value = (low + high) / 2.0;
                 }
-                sample(y1, y2, value)
+                bezier(y1, y2, value)
             }
-            Self::Spring {
-                omega,
-                ratio,
-                damped,
-                end,
-            } => spring_response(t, omega, ratio, damped) / end,
+            Self::Spring { spring, end } => spring.response(t) / end,
             Self::Steps { count, start } => {
                 let value = t * count;
                 (if start { value.ceil() } else { value.floor() } / count).clamp(0.0, 1.0)
@@ -158,6 +210,7 @@ struct CompiledTrack {
     values: Vec<f64>,
     curves: Vec<Curve>,
     width: usize,
+    delay: f64,
     repeat: i32,
     repeat_delay: f64,
     direction: Direction,
@@ -165,26 +218,21 @@ struct CompiledTrack {
 }
 
 impl CompiledTrack {
+    /// `sampleCycle` in `src/cycle.ts`, returning `progress * duration`.
     fn local_time(&self, ms: f64) -> f64 {
         let duration = self.times[self.times.len() - 1];
         if duration == 0.0 {
             return 0.0;
         }
-        let active = ms.max(0.0);
+        let active = (ms - self.delay).max(0.0);
         let cycle = duration + self.repeat_delay;
-        let (local, odd) = if self.repeat == -1 {
-            // Remainders avoid an infinite quotient for valid subnormal durations.
-            (
-                (active % cycle).min(duration),
-                ((active % (2.0 * cycle)) / cycle).floor() == 1.0,
-            )
+        let lap = lap_index(active, cycle);
+        let iteration = if self.repeat == -1 {
+            lap
         } else {
-            let iteration = (active / cycle).floor().min(f64::from(self.repeat));
-            (
-                (active - iteration * cycle).clamp(0.0, duration),
-                iteration % 2.0 == 1.0,
-            )
+            lap.min(f64::from(self.repeat))
         };
+        let local = (active - iteration * cycle).max(0.0).min(duration);
         let alternate = matches!(
             self.direction,
             Direction::Alternate | Direction::AlternateReverse
@@ -195,7 +243,7 @@ impl CompiledTrack {
         );
         // Keep Track.sampleAt's progress→duration evaluation order for parity.
         let progress = local / duration;
-        (if reverse ^ (alternate && odd) {
+        (if reverse ^ (alternate && iteration % 2.0 == 1.0) {
             1.0 - progress
         } else {
             progress
@@ -244,15 +292,22 @@ pub struct NumericPlan {
 
 impl NumericPlan {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        Self::compile(Plan::from_bytes(bytes)?)
+        Ok(Self::new(Plan::from_bytes(bytes)?))
     }
 
+    #[cfg(feature = "json")]
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        Self::compile(Plan::from_json(json)?)
+        Ok(Self::new(Plan::from_json(json)?))
     }
 
+    /// Validate a directly constructed plan, then compile it.
     pub fn compile(plan: Plan) -> Result<Self, Error> {
-        let shape = plan.validate()?;
+        Ok(Self::new(plan.validate()?))
+    }
+
+    /// Compile an already validated plan. Infallible: validation happened exactly once.
+    pub fn new(valid: ValidPlan) -> Self {
+        let (plan, shape) = valid.into_parts();
         let mut offset = 0;
         let tracks = plan
             .tracks
@@ -264,6 +319,7 @@ impl NumericPlan {
                     values: track.values.into_iter().flatten().collect(),
                     curves: track.easings.into_iter().map(Curve::compile).collect(),
                     width,
+                    delay: track.delay,
                     repeat: track.repeat,
                     repeat_delay: track.repeat_delay,
                     direction: track.direction,
@@ -278,8 +334,8 @@ impl NumericPlan {
             output: vec![0.0; shape.output_scalars],
             key_scalars: shape.key_scalars,
         };
-        compiled.sample(0.0)?;
-        Ok(compiled)
+        compiled.sample_checked(0.0);
+        compiled
     }
 
     pub fn sample(&mut self, milliseconds: f64) -> Result<(), Error> {
@@ -289,13 +345,17 @@ impl NumericPlan {
                 "sample time must be finite milliseconds with magnitude <=1e15",
             ));
         }
+        self.sample_checked(milliseconds);
+        Ok(())
+    }
+
+    fn sample_checked(&mut self, milliseconds: f64) {
         for track in &self.tracks {
             track.sample_into(
                 milliseconds,
                 &mut self.output[track.output_offset..track.output_offset + track.width],
             );
         }
-        Ok(())
     }
 
     /// Borrowed until the next sample or plan destruction. Wasm hosts also track memory growth.
@@ -304,5 +364,53 @@ impl NumericPlan {
     }
     pub fn key_scalars(&self) -> usize {
         self.key_scalars
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lap_index_snaps_boundaries_within_float_error_and_floors_otherwise() {
+        // Frame 35 of a 5-frame loop at 24 fps: the quotient is 6.999999999999999.
+        let frame = 1000.0 / 24.0;
+        assert_eq!(lap_index(35.0 * frame, 5.0 * frame), 7.0);
+        assert_eq!(lap_index(34.0 * frame, 5.0 * frame), 6.0);
+        // Frame 260 of a 20-frame loop at 30 fps: the quotient rounds up to 13 by itself.
+        let frame = 1000.0 / 30.0;
+        assert_eq!(lap_index(260.0 * frame, 20.0 * frame), 13.0);
+        assert_eq!(lap_index(0.0, 100.0), 0.0);
+        assert_eq!(lap_index(99.999, 100.0), 0.0);
+        assert_eq!(lap_index(100.0, 100.0), 1.0);
+        assert_eq!(lap_index(149.9, 100.0), 1.0);
+        assert_eq!(lap_index(150.0, 100.0), 1.0);
+        // Halves are not boundaries.
+        assert_eq!(lap_index(250.0, 100.0), 2.0);
+        // An infinite quotient (subnormal cycle) stays infinite instead of becoming NaN.
+        assert_eq!(lap_index(1e15, f64::from_bits(1)), f64::INFINITY);
+    }
+
+    #[test]
+    fn spring_regimes_follow_the_damping_ratio() {
+        assert!(matches!(
+            Spring::new(170.0, 26.0, 1.0),
+            Spring::Under { .. }
+        ));
+        assert!(matches!(
+            Spring::new(100.0, 20.0, 1.0),
+            Spring::Critical { .. }
+        ));
+        assert!(matches!(Spring::new(100.0, 60.0, 1.0), Spring::Over { .. }));
+        // Overdamped response is monotonic and slower than the critical one.
+        let over = Spring::new(100.0, 60.0, 1.0);
+        let critical = Spring::new(100.0, 20.0, 1.0);
+        let mut previous = 0.0;
+        for step in 1..=20 {
+            let t = f64::from(step) / 20.0;
+            let value = over.response(t);
+            assert!(value > previous && value < critical.response(t));
+            previous = value;
+        }
     }
 }

@@ -43,7 +43,7 @@ test('an unknown label still throws a clear error', () => {
 function buildRepeatingChild() {
   const a = new Tween({ from: 0, to: 10, duration: 100, easing: 'linear' });
   const b = new Tween({ from: 100, to: 200, duration: 60, easing: 'linear' });
-  const timeline = new Timeline({ repeat: 1, yoyo: true }).add(a, 0).add(b, 40);
+  const timeline = new Timeline({ repeat: 1, direction: 'alternate' }).add(a, 0).add(b, 40);
   return { timeline, a, b };
 }
 
@@ -66,7 +66,7 @@ test('a nested timeline samples equivalently to sampling it directly at (t - sta
 test('a yoyo timeline reverses its children continuously on the alternate lap', () => {
   const child = new Tween({ from: 0, to: 100, duration: 100, easing: 'linear' });
   let completions = 0;
-  const timeline = new Timeline({ repeat: 1, repeatDelay: 20, yoyo: true, onComplete: () => { completions += 1; } }).add(child, 0);
+  const timeline = new Timeline({ repeat: 1, repeatDelay: 20, direction: 'alternate', onComplete: () => { completions += 1; } }).add(child, 0);
 
   const samples = [0, 25, 99, 100, 110, 119, 120, 121, 145, 219, 220].map((time) => {
     timeline.sampleAt(time);
@@ -79,7 +79,7 @@ test('a yoyo timeline reverses its children continuously on the alternate lap', 
 
 test('a timeline with an infinite child keeps finite sample times', () => {
   const child = new Tween({ from: 0, to: 100, duration: 100, repeat: Infinity, easing: 'linear' });
-  const timeline = new Timeline({ yoyo: true }).add(child, 0);
+  const timeline = new Timeline({ direction: 'alternate' }).add(child, 0);
 
   expect(timeline.sampleAt(75)).toBe(75);
   expect(child.value).toBe(75);

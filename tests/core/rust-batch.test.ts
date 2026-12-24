@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { compileTracks, createCompiledPlayer } from '@dhaakon/motion/compiled';
+import { numericPlanOf } from '../../src/backends/internal';
 import {
   BATCH_CHANNELS,
   BATCH_DURATION_MS,
@@ -18,8 +19,9 @@ describe('Rust docs deterministic field', () => {
     const plan = compileTracks(tracks, { requirePortable: true });
     expect(plan.portable).toBe(true);
     expect(plan.totalDuration).toBe(BATCH_DURATION_MS);
-    expect(plan.ir.tracks).toHaveLength(256);
-    for (const track of plan.ir.tracks) {
+    const numeric = numericPlanOf(plan);
+    expect(numeric.tracks).toHaveLength(256);
+    for (const track of numeric.tracks) {
       expect(
         track.values.every((value) => value.length === 7 && value.every(Number.isFinite)),
       ).toBe(true);
@@ -29,7 +31,8 @@ describe('Rust docs deterministic field', () => {
 
   test.each([256, 1024, 2048])('supports the advertised %i-point resource tier', (count) => {
     const plan = compileTracks(createBatchTracks(count), { requirePortable: true });
-    expect(plan.ir.tracks).toHaveLength(count);
+    expect(numericPlanOf(plan).tracks).toHaveLength(count);
+    expect(plan.authored).toHaveLength(count);
     expect(plan.diagnostics).toEqual([]);
   });
 
@@ -48,8 +51,8 @@ describe('Rust docs deterministic field', () => {
 
   test('random-access evaluation is history-independent across formations and frame rates', () => {
     const plan = compileTracks(createBatchTracks(256), { requirePortable: true });
-    const first = createCompiledPlayer(plan, { backend: 'js' });
-    const second = createCompiledPlayer(plan, { backend: 'js' });
+    const first = createCompiledPlayer(plan, { engine: 'js' });
+    const second = createCompiledPlayer(plan, { engine: 'js' });
     const values = (player: typeof first) =>
       plan.authored.map((track) => player.get(track.id) as BatchPoint);
     try {

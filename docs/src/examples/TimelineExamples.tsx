@@ -157,7 +157,7 @@ function CueStack() {
     sequence.current = next.play();
   };
 
-  useEffect(() => { play(); return () => sequence.current?.stop(); }, []);
+  useEffect(() => { play(); return () => { sequence.current?.stop(); }; }, []);
   return <CueRows refs={rows} onReplay={play} />;
 }`;
 

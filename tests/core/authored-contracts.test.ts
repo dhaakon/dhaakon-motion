@@ -31,7 +31,7 @@ test('late timebase binding replays authored item, marker, cue and region expres
 });
 
 test('loaded authored snapshots preserve metadata and are detached from input, output and runtime edits', () => {
-  const sheet: CueSheet = { $schema: 'dhaakon-motion/cue-sheet/1', frameRate: 24, duration: '100f',
+  const sheet: CueSheet = { $schema: 'dhaakon-motion/cue-sheet/2', frameRate: 24,
     cues: [{ name: 'take', at: 0, once: true, payload: { signal: 'go' } }],
     regions: [{ name: 'active', from: '1f', to: '3f', once: true, payload: { x: 1 } }],
     items: [{ type: 'timeline', at: '2f', repeatDelay: '1f', markers: [{ name: 'm', at: 0, color: 'red' }],
@@ -66,15 +66,16 @@ test('offline repeats use one owner, include start cues once and retain resume s
   const cues: string[] = [];
   root.cue('start', 0, () => cues.push('start'), { once: true });
   root.cue('middle', '1f', () => cues.push('middle'), { once: true });
-  await renderFrames(root, () => {}, { to: '1f' });
+  // Ranges are half-open: `to: '2f'` renders frames 0 and 1.
+  await renderFrames(root, () => {}, { to: '2f' });
   const owner = root.rootTransport;
   expect(cues).toEqual(['start', 'middle']);
-  await renderFrames(root, () => {}, { from: '1f', to: '3f' });
+  await renderFrames(root, () => {}, { from: '2f', to: '3f' });
   expect(cues).toEqual(['start', 'middle']);
   expect(root.rootTransport).toBe(owner);
-  await renderFrames(root, () => {}, { to: '1f' });
+  await renderFrames(root, () => {}, { to: '2f' });
   expect(cues).toEqual(['start', 'middle', 'start', 'middle']);
-  expect([...frames(root, { to: '1f' })].map((info) => info.frame)).toEqual([0, 1]);
+  expect([...frames(root, { to: '2f' })].map((info) => info.frame)).toEqual([0, 1]);
 });
 
 test('offline rejects live owners and conflicting rates before producing a frame', async () => {
@@ -89,12 +90,12 @@ test('offline rejects live owners and conflicting rates before producing a frame
 
 test('validation resolves inherited timebases, local easing names, and rejects malformed/bounded data', () => {
   const custom = (x: number) => x;
-  const sheet: CueSheet = { $schema: 'dhaakon-motion/cue-sheet/1', frameRate: 24, items: [
+  const sheet: CueSheet = { $schema: 'dhaakon-motion/cue-sheet/2', frameRate: 24, items: [
     { type: 'track', keyframes: [{ at: '1f', value: 0 }, { at: '2f', value: 1, easing: 'local' }] },
   ] };
   expect(loadSheet(sheet, { easings: { local: custom } }).duration).toBeCloseTo(1000 / 12);
-  const bad = (patch: object) => validateSheet({ $schema: 'dhaakon-motion/cue-sheet/1', items: [], ...patch }).ok;
-  expect(bad({ duration: {} })).toBe(false);
+  const bad = (patch: object) => validateSheet({ $schema: 'dhaakon-motion/cue-sheet/2', items: [], ...patch }).ok;
+  expect(bad({ repeatDelay: {} })).toBe(false);
   expect(bad({ regions: [{ name: 'bad', from: 2, to: 1 }] })).toBe(false);
   expect(bad({ items: [{ type: 'tween', from: 0, to: NaN }] })).toBe(false);
   expect(bad({ frameRate: 24, items: [{ type: 'track', keyframes: [{ at: '2f', value: 0 }, { at: '1f', value: 1 }] }] })).toBe(false);
@@ -134,7 +135,7 @@ test('fresh partial offline ranges include their boundary cue, not earlier cues'
   const root = new Timeline({ frameRate: 10 }).add(new Tween({ from: 0, to: 1000, duration: 1000, easing: 'linear', onUpdate: (value) => updates.push(value) }));
   const cues: string[] = [];
   for (const [name, at] of [['before', 100], ['start', 200], ['after', 300]] as const) root.cue(name, at, () => cues.push(name));
-  await renderFrames(root, () => {}, { from: 200, to: 300 });
+  await renderFrames(root, () => {}, { from: 200, to: 400 });
   expect(cues).toEqual(['start', 'after']);
   expect(updates).toEqual([200, 300]);
 });
@@ -144,7 +145,7 @@ test('async capture owns the clock, rejects concurrent export, and releases on e
   const transport = new Transport({ scheduler, frameRate: 10, duration: 1000 });
   let continueCapture!: () => void;
   const pending = new Promise<void>((resolve) => { continueCapture = resolve; });
-  const render = renderFrames(transport, () => pending, { to: 0 });
+  const render = renderFrames(transport, () => pending, { to: 100 });
   expect(() => transport.play()).toThrow(/offline/);
   expect(() => transport.tick(1)).toThrow(/offline/);
   expect(() => transport.attach({ supportsOffline: false })).toThrow(/live output/);
@@ -169,7 +170,8 @@ test('preexisting live outputs must be detached before offline capture', async (
   await expect(renderFrames(transport, () => {})).rejects.toThrow(/Detach live outputs/);
   expect(ticks).toBe(0);
   detach();
-  await expect(renderFrames(transport, () => {}, { to: 0 })).resolves.toMatchObject({ frames: 1 });
+  await expect(renderFrames(transport, () => {}, { to: 0, includeEnd: true })).resolves.toMatchObject({ frames: 1 });
+  await expect(renderFrames(transport, () => {}, { to: 0 })).resolves.toMatchObject({ frames: 0 });
   transport.dispose();
 });
 
@@ -180,7 +182,7 @@ test('offline sampling ignores playback loop wrapping and resets first-frame del
     await renderFrames(transport, (info) => { values.push([info.time, info.frame, info.delta]); });
     return values;
   };
-  const expected = [[0, 0, 0], [100, 1, 100], [200, 2, 100]];
+  const expected = [[0, 0, 0], [100, 1, 100]]; // [0, 200ms) at 10fps: frames 0 and 1
   expect(await sample()).toEqual(expected);
   expect(await sample()).toEqual(expected);
   transport.seek(200);
@@ -203,7 +205,7 @@ test('validation does not invoke getters and bounds sparse arrays, nodes, depth 
   expect(validateSheet({ ...basic, items: [{ type: 'custom' }] }, { allowExtensions: true }).ok).toBe(true);
   const backwards = { $schema: 'dhaakon-motion/cue-sheet/1', items: [], markers: [{ name: 'end', at: 100 }], regions: [{ name: 'r', from: 'end', to: 'end-=10ms' }] };
   expect(validateSheet(backwards).ok).toBe(false);
-  expect(validateSheet({ ...basic, frameRate: { num: 0.1, den: 0.1 }, items: [{ type: 'timeline', items: [] }] }).ok).toBe(false);
+  expect(validateSheet({ ...basic, frameRate: { num: 0, den: 1 }, items: [{ type: 'timeline', items: [] }] }).ok).toBe(false);
 });
 
 test('disposing during awaited capture prevents later writes and releases the reusable transport', async () => {
@@ -216,7 +218,7 @@ test('disposing during awaited capture prevents later writes and releases the re
   resolve();
   await expect(rendering).rejects.toThrow(/disposed during offline/);
   expect(count).toBe(1);
-  await expect(renderFrames(transport, () => {}, { to: 0 })).resolves.toMatchObject({ frames: 1 });
+  await expect(renderFrames(transport, () => {}, { to: 0, includeEnd: true })).resolves.toMatchObject({ frames: 1 });
   transport.dispose();
 });
 

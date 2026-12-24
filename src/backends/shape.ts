@@ -1,5 +1,11 @@
 import type { MotionValueShape } from '@dhaakon/motion';
 
+/**
+ * A value `Track` can animate but the numeric plan cannot represent. The compiler
+ * records it as a diagnostic and the group runs on ordinary `Track` objects instead.
+ */
+export class HostOnly extends Error {}
+
 const unit = /^(-?(?:\d+\.?\d*|\.\d+))([a-z%]*)$/i;
 function color(value: string): number[] | undefined {
   const hex = value.trim().match(/^#([\da-f]{3,8})$/i)?.[1];
@@ -33,8 +39,7 @@ export function snapshotValue(
   if (typeof value === 'string' && (budget.characters -= value.length) < 0)
     throw new Error('Authored string budget exceeded');
   if (typeof value === 'number') {
-    if (!Number.isFinite(value) || Math.abs(value) > 1e100)
-      throw new Error('Value must be finite and bounded');
+    if (!Number.isFinite(value)) throw new Error('Value must be a finite number');
     return value;
   }
   if (typeof value === 'string' || typeof value === 'boolean' || value === undefined) return value;
@@ -75,13 +80,36 @@ export interface ShapePlan {
   materialize(values: Float64Array, offset: number): MotionValueShape;
 }
 
+/**
+ * A fresh, mutable copy of a detached authored value. Sampled values are always handed
+ * out as copies: callers may mutate what they receive and never see a frozen snapshot.
+ */
+export function cloneValue(value: MotionValueShape): MotionValueShape {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    // Preserve holes: a sparse authored array stays sparse.
+    for (const key of Object.keys(value))
+      out[key as unknown as number] = cloneValue(
+        (value as MotionValueShape[])[key as unknown as number],
+      );
+    return out as MotionValueShape;
+  }
+  const out: Record<string, MotionValueShape | undefined> = {};
+  for (const key of Object.keys(value)) {
+    const entry = (value as Record<string, MotionValueShape | undefined>)[key];
+    out[key] = entry === undefined ? undefined : cloneValue(entry);
+  }
+  return out;
+}
+
 /** Compile shape/parsers once. Mismatched shapes remain on the compatibility Track path. */
 export function compileShape(first: MotionValueShape): ShapePlan {
   if (typeof first === 'number')
     return {
       width: 1,
       flatten(value) {
-        if (typeof value !== 'number') throw new Error('Changing value shape');
+        if (typeof value !== 'number') throw new HostOnly('Changing value shape');
         return [value];
       },
       materialize(values, offset) {
@@ -94,7 +122,7 @@ export function compileShape(first: MotionValueShape): ShapePlan {
         width: 4,
         flatten(value) {
           const result = typeof value === 'string' ? color(value) : undefined;
-          if (!result) throw new Error('Changing color shape');
+          if (!result) throw new HostOnly('Changing color shape');
           return result;
         },
         materialize(values, offset) {
@@ -107,22 +135,22 @@ export function compileShape(first: MotionValueShape): ShapePlan {
         width: 1,
         flatten(value) {
           const result = typeof value === 'string' ? value.match(unit) : null;
-          if (!result || result[2] !== parsed[2]) throw new Error('Changing CSS unit');
+          if (!result || result[2] !== parsed[2]) throw new HostOnly('Changing CSS unit');
           return [Number(result[1])];
         },
         materialize(values, offset) {
           return `${Number(values[offset].toFixed(5))}${parsed[2]}`;
         },
       };
-    throw new Error('Discrete strings use host interpolation');
+    throw new HostOnly('Discrete strings use host interpolation');
   }
   if (typeof first === 'boolean' || first === undefined)
-    throw new Error('Discrete/optional values use host interpolation');
+    throw new HostOnly('Discrete/optional values use host interpolation');
   const array = Array.isArray(first);
   const keys = Object.keys(first);
   if (array && (keys.length !== first.length || keys.some((key, i) => key !== String(i))))
-    throw new Error('Sparse/custom-property arrays use host interpolation');
-  if (!keys.length) throw new Error('Empty values use host interpolation');
+    throw new HostOnly('Sparse/custom-property arrays use host interpolation');
+  if (!keys.length) throw new HostOnly('Empty values use host interpolation');
   const parts = keys.map((key) => compileShape((first as Record<string, MotionValueShape>)[key]));
   return {
     width: parts.reduce((sum, part) => sum + part.width, 0),
@@ -135,7 +163,7 @@ export function compileShape(first: MotionValueShape): ShapePlan {
         (Array.isArray(value) && value.length !== keys.length) ||
         keys.some((key) => !Object.hasOwn(value, key))
       )
-        throw new Error('Changing compound shape');
+        throw new HostOnly('Changing compound shape');
       return parts.flatMap((part, i) =>
         part.flatten((value as Record<string, MotionValueShape>)[keys[i]]),
       );

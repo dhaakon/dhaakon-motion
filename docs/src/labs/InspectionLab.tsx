@@ -66,7 +66,9 @@ function InspectionLab() {
             </div>
           ))}
         </div>
-        <pre>{failed ? audit.assertion : JSON.stringify(audit.snapshot.samples, null, 2)}</pre>
+        <pre tabIndex={0}>
+          {failed ? audit.assertion : JSON.stringify(audit.snapshot.samples, null, 2)}
+        </pre>
       </div>
       <input
         aria-label="Inspection frame"

@@ -10,15 +10,25 @@ components and visual tokens; Dhaakon Motion owns time, transition lifecycle and
 renderer coordination. Preserve the user's product requirements and the host
 application's architecture.
 
+This skill describes `@dhaakon/motion` 1.x and `@dhaakon/ui` 0.5.x. Neither package
+depends on the other. Both are on public npm.
+
 ## Start with evidence
 
 1. Find the consumer and both kit repositories. Read their READMEs and inspect the
    consumer's installed package versions and export maps. Source docs
    can be newer than the registry package; never invent an API from a live demo.
-2. Inspect nearby screens and reuse their routing, state, data and test patterns.
-3. Check the current component registry before building a substitute. Prefer a
+2. If the consumer is on `@dhaakon/motion` 0.x, read the migration table in the
+   motion `CHANGELOG.md` before writing anything: 1.0 renamed and removed options
+   (`yoyo`, `ease`, `onBegin`, `onEnd`), changed what hooks return, and made offline
+   ranges half-open. Code written from memory of 0.8 will not type-check.
+3. If the consumer is on `@dhaakon/ui` below 0.5, `Drawer`, `MultiSelect` and the
+   provider's `density` and `locale` do not exist there, and 0.2 has no
+   `@dhaakon/ui/app` entry.
+4. Inspect nearby screens and reuse their routing, state, data and test patterns.
+5. Check the current component registry before building a substitute. Prefer a
    kit primitive or composite when it satisfies the interaction contract.
-4. Keep audits read-only unless the user also asks for implementation. A request
+6. Keep audits read-only unless the user also asks for implementation. A request
    to build does not imply permission to publish, deploy, push or upgrade packages.
 
 ## Choose the layer deliberately
@@ -30,10 +40,10 @@ application's architecture.
 - `@dhaakon/ui/tokens`: token data for code that cannot consume CSS custom properties.
 - `@dhaakon/motion/css` + `/react` `cssMotion`: browser-owned CSS presentation
   transitions for ordinary interface state.
-- Existing `@dhaakon/motion/react` `motion`, hooks and gesture APIs: reactive or
+- `@dhaakon/motion/react` `motion`, hooks and gesture props: reactive or
   input-driven motion whose values are application-controlled.
-- `Timeline` + `Transport`: coordinated cues, frame stepping, seeking, outputs and
-  exact offline sampling.
+- `Timeline` + `Transport` (or `<Transport>`/`<Sequence>` in React): coordinated
+  cues, frame stepping, seeking, outputs and exact offline sampling.
 - `/compiled` with an explicitly created Rust/Wasm runtime: opt-in dense numeric
   evaluation for Canvas/Three workloads. It does not render and must not become an
   implicit backend.
@@ -53,11 +63,15 @@ for CSS-native presence, gestures, production timelines, Canvas/Three, or offlin
 - Use real buttons, links, labels and React Aria-based kit controls. Preserve refs,
   native form behavior, accessible names, descriptions, errors and instance-safe IDs.
 - Respect `MotionConfig reducedMotion="user"`. Reduced motion removes nonessential
-  movement while retaining content, state changes and usable controls.
+  movement while retaining content, state changes and usable controls. `motion.*`,
+  `Reveal`, `useTween`, `cssMotion`, drag momentum and an autoplaying `<Transport>`
+  all follow it.
 - One system owns each animated property. Do not stack `cssMotion`, CSS transitions
   and another animation library on the same declarations.
 - CSS values remain CSS at the UI surface. Do not pre-encode authoring into matrices.
   The browser may internally compose transforms; that is an execution detail.
+- A draggable is not keyboard-operable unless you ask: `keyboard: true`
+  (`dragKeyboard` in React) with an `ariaLabel`, or a kit control that already is.
 - Canvas, SVG, Three.js, audio and hardware outputs retain explicit resource owners.
   Dispose animations, transports, listeners, observers, renderers and contexts on
   unmount, including React StrictMode setup-cleanup-setup.

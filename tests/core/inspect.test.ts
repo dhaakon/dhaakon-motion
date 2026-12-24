@@ -7,7 +7,7 @@ function buildComposition() {
   camera.name = 'camera';
   const title = new Tween({ from: 0, to: 1, duration: 600, easing: 'linear' });
   title.name = 'title';
-  const intro = new Timeline({ name: 'intro', repeat: 1, yoyo: true }).add(title, 0);
+  const intro = new Timeline({ name: 'intro', repeat: 1, direction: 'alternate' }).add(title, 0);
   const root = new Timeline({ name: 'show' })
     .label('verse', 200)
     .add(camera, 0)

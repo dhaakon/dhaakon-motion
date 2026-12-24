@@ -23,7 +23,7 @@
   font: 500 9px var(--dhk-font-mono);
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  opacity: 0.58;
+  opacity: 0.7;
 }
 .nav-group a {
   display: flex;
@@ -122,9 +122,14 @@
 }
 .docs-app a:focus-visible,
 .docs-app button:focus-visible,
-.docs-app summary:focus-visible {
-  outline: 2px solid var(--dhk-orange);
+.docs-app summary:focus-visible,
+.docs-app [tabindex='0']:focus-visible {
+  outline: 2px solid var(--dhk-orange-deep);
   outline-offset: 3px;
+}
+.docs-app pre:focus-visible,
+.docs-app .release-facts-wrap:focus-visible {
+  outline-offset: -2px;
 }
 .route-message {
   min-height: 250px;
@@ -230,7 +235,7 @@
   margin: 24px 0;
 }
 .overview-intro em {
-  color: var(--dhk-orange);
+  color: var(--dhk-orange-deep);
   font-family: var(--dhk-font-serif);
 }
 .overview-intro > div > p:not(.eyebrow) {
@@ -371,6 +376,156 @@
   font: 10px var(--dhk-font-mono);
   opacity: 0.65;
 }
+.api-tools {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 28px;
+  padding: 18px;
+  border: 1px solid var(--dhk-border-strong);
+  background: var(--dhk-paper-bright);
+}
+.api-tools label {
+  display: grid;
+  gap: 6px;
+  font: 10px var(--dhk-font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.api-tools input {
+  padding: 10px 12px;
+  border: 1px solid var(--dhk-border-strong);
+  background: var(--dhk-paper);
+  color: var(--dhk-ink);
+  font: 14px var(--dhk-font-mono);
+}
+.api-tools nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.api-tools nav a {
+  padding: 5px 9px;
+  border: 1px solid var(--dhk-border-strong);
+  color: var(--dhk-ink);
+  font: 12px var(--dhk-font-mono);
+  text-decoration: none;
+}
+.api-tools nav a:hover {
+  background: var(--dhk-ink);
+  color: var(--dhk-paper);
+}
+.api-tools nav span {
+  margin-left: 6px;
+  opacity: 0.6;
+}
+.api-entry {
+  margin-bottom: 44px;
+  scroll-margin-top: 90px;
+}
+.api-entry > h2 {
+  margin-bottom: 2px;
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+.api-entry > small {
+  font: 10px var(--dhk-font-mono);
+  opacity: 0.65;
+}
+.api-entry h3 {
+  margin: 22px 0 8px;
+  font: 600 10px var(--dhk-font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.api-entry h3 span {
+  opacity: 0.7;
+}
+.api-export {
+  border-top: 1px solid var(--dhk-border);
+}
+.api-export:last-of-type {
+  border-bottom: 1px solid var(--dhk-border);
+}
+.api-export summary {
+  display: grid;
+  grid-template-columns: 76px minmax(120px, 240px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  padding: 9px 4px;
+  cursor: pointer;
+}
+.api-export summary:hover {
+  background: var(--dhk-paper-bright);
+}
+.api-export summary small {
+  font: 10px var(--dhk-font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+.api-export summary code {
+  font: 600 13px var(--dhk-font-mono);
+  overflow-wrap: anywhere;
+}
+.api-export summary span {
+  overflow: hidden;
+  font: 13px/1.4 var(--dhk-font-sans);
+  opacity: 0.75;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.api-export[open] summary span {
+  white-space: normal;
+}
+.api-export pre {
+  margin: 4px 0 10px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  background: var(--dhk-ink);
+  color: var(--dhk-paper);
+  font: 12px/1.55 var(--dhk-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.api-export p {
+  margin: 0 0 10px;
+  font: 14px/1.55 var(--dhk-font-sans);
+  white-space: pre-line;
+}
+.api-export ul,
+.api-assets {
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+.api-export li,
+.api-assets li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 14px;
+  padding: 6px 4px;
+  border-top: 1px dashed var(--dhk-border);
+}
+.api-export li code,
+.api-assets code {
+  font: 12px/1.45 var(--dhk-font-mono);
+  overflow-wrap: anywhere;
+}
+.api-export li span,
+.api-assets span {
+  font: 13px/1.45 var(--dhk-font-sans);
+  opacity: 0.78;
+}
+.api-export > a {
+  display: inline-block;
+  margin-bottom: 12px;
+  color: var(--dhk-ink);
+  font: 11px var(--dhk-font-mono);
+}
+.api-export .api-inherited {
+  font-size: 12px;
+  opacity: 0.7;
+}
 .agent-skill-cards {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -479,6 +634,21 @@
   .api-entry-list,
   .agent-skill-cards.agent-skill-tools {
     grid-template-columns: 1fr;
+  }
+  .api-export summary {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+  .api-export summary span {
+    display: none;
+  }
+  .api-export[open] summary span {
+    display: block;
+    grid-column: 1 / -1;
+  }
+  .api-export li,
+  .api-assets li {
+    grid-template-columns: 1fr;
+    gap: 2px;
   }
   .docs-content .demo-grid {
     grid-template-columns: 1fr;

@@ -20,7 +20,7 @@ const children = new Set();
 const report = { format: 'dhaakon-motion/packed-engine/1', passed: false, checks: {}, limits: [
   'Uses the existing installed React version, not a React 18/19 compatibility matrix.',
   'SSR renderToString only; no streaming, hydration, React StrictMode, GPU, pixels, or audio certification.',
-  'Browser consumer is built with installed esbuild and explicit exported-Wasm asset copying; not every bundler/CSP/CDN policy.',
+  'Browser consumer is built with installed esbuild, which does not emit the binary: it is copied beside the bundle. Not every bundler/CSP/CDN policy.',
   'ESM and CJS identities are checked independently, not across mixed module formats.',
 ] };
 let work, browser, server, cleanupPromise;
@@ -115,58 +115,63 @@ async function nodeConsumer(mode, load, resolveExport) {
     core.registerEasing(`packed-${mode}`, (t) => { customCalls++; return t * t; });
     const host = compiled.createCompiledPlayer(compiled.compileTracks([{ ...source, easing: `packed-${mode}` }]));
     owned.push(host);
-    assert.equal(host.diagnostics.engine, 'js-host');
+    assert.equal(host.engine, 'host');
     host.sampleAt(500);
     assert.equal(host.get('x'), 25);
     assert.equal(customCalls, 1);
 
     const js = compiled.createCompiledPlayer(plan);
     owned.push(js);
+    assert.equal(js.engine, 'js');
     const transport = new core.Transport({ root: new core.Timeline({ frameRate: 24 }).add(js), frameRate: 24 });
     owned.push(transport);
     transport.seek(100);
     assert.equal(js.get('x'), 25);
 
+    // The public surface is the compiler, the player, one loader and the error type.
+    assert.deepEqual(Object.keys(compiled).filter((key) => key !== 'default' && key !== 'module.exports').sort(), ['MotionWasmError', 'compileTracks', 'createCompiledPlayer', 'loadWasmRuntime']);
     const assets = [
       '@dhaakon/motion', '@dhaakon/motion/compiled', '@dhaakon/motion/react', '@dhaakon/motion/css',
-      '@dhaakon/motion/wasm/node/motion_wasm.js', '@dhaakon/motion/wasm/node/motion_wasm_bg.wasm',
-      '@dhaakon/motion/wasm/web/motion_wasm.js', '@dhaakon/motion/wasm/web/motion_wasm_bg.wasm',
-      '@dhaakon/motion/wasm/web/motion_wasm.d.ts', '@dhaakon/motion/wasm/manifest.json',
+      '@dhaakon/motion/wasm', '@dhaakon/motion/wasm/motion_wasm_bg.wasm', '@dhaakon/motion/wasm/manifest.json',
     ];
     const paths = Object.fromEntries(assets.map((id) => [id, resolveExport(id)]));
     for (const path of Object.values(paths)) assert((await readFile(path)).length > 0);
-    const nodeModule = await load('@dhaakon/motion/wasm/node/motion_wasm.js');
-    const nodeBindings = nodeModule.default ?? nodeModule;
-    assert.equal(typeof nodeBindings.wasm_memory, 'function');
-    const runtime = compiled.createWasmRuntime(nodeBindings, nodeBindings.wasm_memory());
+    // The generated glue and the old per-target folders are not addressable from outside.
+    for (const id of ['@dhaakon/motion/wasm/motion_wasm.js', '@dhaakon/motion/wasm/node/motion_wasm.js', '@dhaakon/motion/wasm/web/motion_wasm.js']) {
+      assert.throws(() => resolveExport(id), /not exported|Cannot find|not defined/i, `${id} must not be exported`);
+    }
+    const bytes = await readFile(paths['@dhaakon/motion/wasm/motion_wasm_bg.wasm']);
+    assert.equal(bytes.subarray(0, 4).toString('hex'), '0061736d');
+    const manifest = JSON.parse(await readFile(paths['@dhaakon/motion/wasm/manifest.json'], 'utf8'));
+    const { createHash } = await import('node:crypto');
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), manifest.artifacts['wasm/motion_wasm_bg.wasm'].sha256, 'Shipped binary matches its manifest');
+    for (const needle of ['/home/', '/Users/']) assert(!bytes.toString('latin1').includes(needle), 'Shipped binary embeds no build-machine path');
+
+    // A failed load rejects with a typed error and can be retried.
+    await assert.rejects(compiled.loadWasmRuntime(new Uint8Array([1, 2, 3])), (error) => error instanceof compiled.MotionWasmError && error instanceof Error && error.code === 'LOAD_FAILED');
+    // The one public loader: no path, no glue, no memory argument. Node reads the shipped binary from disk.
+    const runtime = await compiled.loadWasmRuntime();
     owned.push(runtime);
-    const nativePlayer = compiled.createCompiledPlayer(plan, { backend: 'wasm', runtime });
-    owned.push(nativePlayer);
-    assert.equal(nativePlayer.diagnostics.engine, 'wasm');
+    const kernelPlayer = compiled.createCompiledPlayer(plan, { runtime });
+    owned.push(kernelPlayer);
+    assert.equal(kernelPlayer.engine, 'wasm');
+    assert.deepEqual([...kernelPlayer.diagnostics], []);
     let comparisons = 0;
     for (const time of [-1, 0, 1, 100, 250, 500, 999, 1000, 1250]) {
-      js.sampleAt(time); nativePlayer.sampleAt(time);
-      assert.equal(nativePlayer.get('x'), js.get('x'));
+      js.sampleAt(time); kernelPlayer.sampleAt(time);
+      assert.equal(kernelPlayer.get('x'), js.get('x'));
       comparisons++;
     }
-    const evaluator = runtime.createEvaluator(plan.ir);
-    owned.push(evaluator);
-    evaluator.sample(100);
-    nodeBindings.wasm_memory().grow(1);
-    assert.equal(evaluator.sample(100)[0], 25);
-
-    const webBindings = await import('@dhaakon/motion/wasm/web/motion_wasm.js');
-    const bytes = await readFile(paths['@dhaakon/motion/wasm/web/motion_wasm_bg.wasm']);
-    assert.equal(bytes.subarray(0, 4).toString('hex'), '0061736d');
-    await webBindings.default({ module_or_path: bytes });
-    const webRuntime = compiled.createWasmRuntime(webBindings, webBindings.wasm_memory());
-    owned.push(webRuntime);
-    const webPlayer = compiled.createCompiledPlayer(plan, { backend: 'wasm', runtime: webRuntime });
-    owned.push(webPlayer);
-    webPlayer.sampleAt(100);
-    assert.equal(webPlayer.get('x'), 25);
-    assert.equal(fetches, 0, 'Node web loader initialized from supplied bytes without fetching');
-    return { mode, ssr: html, reactVersion: React.version, fetches, implicitWasmCalls, numericComparisons: comparisons + 2, paths };
+    // More players than the kernel holds: 'auto' keeps working on compiled JavaScript and says why.
+    const many = Array.from({ length: 257 }, () => compiled.createCompiledPlayer(plan, { runtime }));
+    owned.push(...many);
+    assert.equal(many.filter((player) => player.engine === 'wasm').length, 255);
+    const overflow = many.filter((player) => player.engine === 'js');
+    assert.equal(overflow.length, 2);
+    assert.match(overflow[0].diagnostics[0].reason, /RESOURCE_LIMIT/);
+    assert.throws(() => compiled.createCompiledPlayer(plan, { engine: 'wasm', runtime }), (error) => error instanceof compiled.MotionWasmError && error.code === 'RESOURCE_LIMIT');
+    assert.equal(fetches, 0, 'Node loads the shipped binary from disk without fetching');
+    return { mode, ssr: html, reactVersion: React.version, fetches, implicitWasmCalls, numericComparisons: comparisons, paths };
   } finally {
     for (const item of owned.reverse()) item.dispose();
     globalThis.fetch = originalFetch;
@@ -174,7 +179,7 @@ async function nodeConsumer(mode, load, resolveExport) {
   }
 }
 
-async function browserConsumer(core, compiled, initialize, bindings, wasmUrl) {
+async function browserConsumer(core, compiled, wasmUrl) {
   const check = (condition, message) => { if (!condition) throw new Error(message); };
   check(location.pathname === '/motion-test/', 'Consumer must run at a non-root base');
   check(window.__packedFetches.length === 0, 'Package imports must not fetch Wasm');
@@ -184,19 +189,17 @@ async function browserConsumer(core, compiled, initialize, bindings, wasmUrl) {
   ];
   const plan = compiled.compileTracks(sources, { requirePortable: true });
   const js = compiled.createCompiledPlayer(plan);
-  check(js.diagnostics.engine === 'js', 'JS fallback must be immediately available');
+  check(js.engine === 'js', 'Compiled JavaScript must be immediately available');
   js.sampleAt(100);
   check(js.get('x') === 25, 'Packed root/compiled easing factory identity');
   const owned = [js];
   try {
-    const runtime = await compiled.loadWasmRuntime(async () => {
-      await initialize({ module_or_path: wasmUrl });
-      return { bindings, memory: bindings.wasm_memory() };
-    });
+    // The public loader with no argument: the binary is fetched beside the loader's module.
+    const runtime = await compiled.loadWasmRuntime();
     owned.push(runtime);
-    const player = compiled.createCompiledPlayer(plan, { backend: 'wasm', runtime });
+    const player = compiled.createCompiledPlayer(plan, { engine: 'wasm', runtime });
     owned.push(player);
-    check(player.diagnostics.engine === 'wasm', 'Actual initialized Wasm backend must be selected');
+    check(player.engine === 'wasm', 'Actual initialized Wasm kernel must be selected');
     const root = new core.Timeline({ frameRate: 24 }).add(player);
     const transport = new core.Transport({ root, frameRate: 24 });
     owned.push(transport);
@@ -210,15 +213,17 @@ async function browserConsumer(core, compiled, initialize, bindings, wasmUrl) {
     }
     transport.seek(100);
     check(player.get('x') === 25, 'Existing synchronous Transport drives Wasm player');
-    bindings.wasm_memory().grow(1);
+    // Enough plans to make the kernel grow its memory between samples of the first one.
+    const crowd = Array.from({ length: 200 }, () => compiled.createCompiledPlayer(plan, { engine: 'wasm', runtime }));
+    owned.push(...crowd);
     transport.seek(500);
-    check(player.get('x') === 50, 'Wasm view refresh after actual memory growth');
+    check(player.get('x') === 50, 'Wasm player still samples after other plans were created');
     transport.play();
     await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
     transport.pause();
     check(window.__packedFetches.length === 1, 'One explicit Wasm fetch expected');
     check(window.__packedFetches[0] === wasmUrl.href, 'Wasm URL must preserve /motion-test/assets/');
-    const result = { passed: true, pathname: location.pathname, engine: player.diagnostics.engine, numericComparisons: comparisons, wasmUrl: wasmUrl.href, wasmFetches: [...window.__packedFetches] };
+    const result = { passed: true, pathname: location.pathname, engine: player.engine, numericComparisons: comparisons, wasmUrl: wasmUrl.href, wasmFetches: [...window.__packedFetches] };
     for (const item of owned.reverse()) item.dispose();
     owned.length = 0;
     check(core.scheduler.size === 0, 'Packed scheduler tasks must be cleaned up');
@@ -230,7 +235,7 @@ async function browserConsumer(core, compiled, initialize, bindings, wasmUrl) {
 
 try {
   await mkdir(results, { recursive: true });
-  for (const file of ['dist/index.js', 'dist/index.cjs', 'dist/compiled.js', 'dist/compiled.cjs', 'dist/compiled.d.ts', 'wasm/web/motion_wasm.js', 'wasm/node/motion_wasm.js', 'wasm/manifest.json']) {
+  for (const file of ['dist/index.js', 'dist/index.cjs', 'dist/compiled.js', 'dist/compiled.cjs', 'dist/compiled.d.ts', 'wasm/index.js', 'wasm/node.js', 'wasm/motion_wasm.js', 'wasm/motion_wasm_bg.wasm', 'wasm/manifest.json']) {
     await stat(join(root, file)).catch(() => { throw new Error(`Missing ${file}; build package and Wasm artifacts before running this gate.`); });
   }
   work = await mkdtemp(join(results, 'packed-engine-'));
@@ -266,30 +271,61 @@ try {
   }
 
   report.stage = 'packed-declarations';
-  await writeFile(join(consumer, 'types.mts'), `
-    import { Timeline, Transport, steps, type TimelineItem } from '@dhaakon/motion';
-    import { compileTracks, createCompiledPlayer, createWasmRuntime, type CompiledTrackInput } from '@dhaakon/motion/compiled';
-    import initialize, * as web from '@dhaakon/motion/wasm/web/motion_wasm.js';
-    import * as node from '@dhaakon/motion/wasm/node/motion_wasm.js';
-    const source: CompiledTrackInput = { id: 'x', easing: steps(4, 'start'), keyframes: [{ at: 0, value: 0 }, { at: 100, value: 100 }] };
-    const plan = compileTracks([source], { requirePortable: true });
-    const player = createCompiledPlayer(plan);
+  const typeProbe = (load) => `
+    ${load}
+    const source: CompiledTrackInput = { id: 'x', easing: steps(4, 'start'), delay: '2f', frameRate: 24, keyframes: [{ at: 0, value: 0 }, { at: 100, value: 100 }] };
+    const plan: CompiledPlan = compileTracks([source], { requirePortable: true });
+    const player: CompiledPlayer = createCompiledPlayer(plan, { engine: 'auto', targets: { x(value) { void value; } }, fill: 'forwards' });
     const item: TimelineItem = player;
+    const engine: CompiledEngine = player.engine;
     const transport = new Transport({ root: new Timeline().add(item) });
     transport.seek(50); player.sampleAt(50); player.get('x');
-    const webRuntime = createWasmRuntime(web, web.wasm_memory());
-    const nodeRuntime = createWasmRuntime(node, node.wasm_memory());
-    void initialize; void webRuntime; void nodeRuntime;
-  `);
+    async function kernel(): Promise<WasmRuntime> {
+      try { return await loadWasmRuntime(); }
+      catch (error) { if (error instanceof MotionWasmError) { const code: MotionWasmErrorCode = error.code; void code; } throw error; }
+    }
+    // @ts-expect-error The numeric plan is internal: a compiled plan does not expose it.
+    void plan.ir;
+    // @ts-expect-error Option names are checked: 'backend' was renamed 'engine'.
+    createCompiledPlayer(plan, { backend: 'js' });
+    void engine; void kernel;
+  `;
+  await writeFile(join(consumer, 'types.mts'), typeProbe(`
+    import { Timeline, Transport, steps, type TimelineItem } from '@dhaakon/motion';
+    import { compileTracks, createCompiledPlayer, loadWasmRuntime, MotionWasmError, type CompiledEngine, type CompiledPlan, type CompiledPlayer, type CompiledTrackInput, type MotionWasmErrorCode, type WasmRuntime } from '@dhaakon/motion/compiled';
+  `));
+  await writeFile(join(consumer, 'types.cts'), typeProbe(`
+    import core = require('@dhaakon/motion');
+    import compiled = require('@dhaakon/motion/compiled');
+    const { Timeline, Transport, steps } = core;
+    const { compileTracks, createCompiledPlayer, loadWasmRuntime, MotionWasmError } = compiled;
+    type TimelineItem = core.TimelineItem; type CompiledEngine = compiled.CompiledEngine; type CompiledPlan = compiled.CompiledPlan;
+    type CompiledPlayer = compiled.CompiledPlayer; type CompiledTrackInput = compiled.CompiledTrackInput;
+    type MotionWasmErrorCode = compiled.MotionWasmErrorCode; type WasmRuntime = compiled.WasmRuntime;
+  `));
   await writeFile(join(consumer, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { strict: true, noEmit: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', lib: ['ES2022', 'DOM'], types: [], skipLibCheck: false },
-    files: ['types.mts'],
+    files: ['types.mts', 'types.cts'],
   }) + '\n');
   const typed = await run(process.execPath, [localRequire.resolve('typescript/bin/tsc'), '--project', join(consumer, 'tsconfig.json'), '--listFiles'], consumer);
   const motionDeclarations = typed.stdout.split('\n').filter((path) => path.includes('@dhaakon/motion/') && /\.d\.(?:ts|cts)$/.test(path));
   assert(motionDeclarations.some((path) => path.endsWith('/dist/compiled.d.ts')));
+  assert(motionDeclarations.some((path) => path.endsWith('/dist/compiled.d.cts')), 'CommonJS consumers get CommonJS declarations');
   assert(motionDeclarations.every((path) => path.startsWith(packageRoot + sep)), 'Types must come from packed declarations');
-  report.checks.declarations = { mode: 'ESM NodeNext strict', declarationFiles: motionDeclarations.length, emits: false };
+  // Every public declaration of the compiled entry says it is experimental.
+  const declarations = await readFile(join(packageRoot, 'dist/compiled.d.ts'), 'utf8');
+  for (const name of ['compileTracks', 'createCompiledPlayer', 'loadWasmRuntime', 'MotionWasmError', 'CompiledPlan', 'CompiledPlayer', 'CompiledPlayerOptions', 'CompiledTrackInput', 'CompileDiagnostic', 'CompiledEngine', 'WasmRuntime', 'WasmSource', 'MotionWasmErrorCode']) {
+    const declaration = declarations.search(new RegExp(`(?:declare function|declare class|interface|type) ${name}\\b`));
+    assert(declaration > 0, `${name} is declared in dist/compiled.d.ts`);
+    // The JSDoc block that ends immediately before the declaration, with nothing in between.
+    const end = declarations.lastIndexOf('*/', declaration);
+    const start = declarations.lastIndexOf('/**', end);
+    assert(start >= 0 && /^\s*$/.test(declarations.slice(end + 2, declaration)) && declarations.slice(start, end).includes('@experimental'), `${name} carries @experimental in the emitted declarations`);
+  }
+  for (const internal of ['NumericPlan', 'encodeNumericPlan', 'createWasmRuntime', 'WasmKernel', 'validateNumericPlan']) {
+    assert(!new RegExp(`export \\{[^}]*\\b${internal}\\b`).test(declarations), `${internal} is not exported from the compiled entry`);
+  }
+  report.checks.declarations = { modes: ['ESM NodeNext strict', 'CJS NodeNext strict'], declarationFiles: motionDeclarations.length, experimentalTags: 13, emits: false };
 
   report.stage = 'browser-consumer-build';
   const publicRoot = join(work, 'public'), assets = join(publicRoot, 'motion-test/assets');
@@ -298,8 +334,7 @@ try {
     absWorkingDir: consumer, stdin: { resolveDir: consumer, sourcefile: 'packed-browser-consumer.mjs', loader: 'js', contents: `
       import * as core from '@dhaakon/motion';
       import * as compiled from '@dhaakon/motion/compiled';
-      import initialize, * as bindings from '@dhaakon/motion/wasm/web/motion_wasm.js';
-      (${browserConsumer.toString()})(core, compiled, initialize, bindings, new URL('./motion_wasm_bg.wasm', import.meta.url))
+      (${browserConsumer.toString()})(core, compiled, new URL('./motion_wasm_bg.wasm', import.meta.url))
         .then(result => { window.__packedReport = result; })
         .catch(error => { window.__packedReport = { passed: false, error: error.stack || String(error) }; });
     ` },
@@ -312,7 +347,8 @@ try {
     assert(resolve(consumer, input).startsWith(packageRoot + sep), `Browser bundle used a non-packed module: ${input}`);
   }
   await writeFile(join(assets, 'app.js'), bundle.outputFiles[0].contents);
-  await copyFile(consumerRequire.resolve('@dhaakon/motion/wasm/web/motion_wasm_bg.wasm'), join(assets, 'motion_wasm_bg.wasm'));
+  // esbuild leaves `new URL('motion_wasm_bg.wasm', import.meta.url)` alone, so the binary goes beside the bundle.
+  await copyFile(consumerRequire.resolve('@dhaakon/motion/wasm/motion_wasm_bg.wasm'), join(assets, 'motion_wasm_bg.wasm'));
   await writeFile(join(publicRoot, 'motion-test/index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Packed Motion consumer</title><link rel="icon" href="data:,"></head><body><main><h1>Packed Motion consumer</h1><output>Loading</output></main><script type="module" src="./assets/app.js"></script></body></html>');
   report.checks.browserBundle = { bytes: bundle.outputFiles[0].contents.length, packedInputs: Object.keys(bundle.metafile.inputs) };
 
@@ -358,7 +394,7 @@ try {
   report.checks.browser = { ...browserResult, product: (await browser.send('Browser.getVersion')).product, requests };
   report.passed = true;
   report.stage = 'complete';
-  console.log('PASS: packed ESM/CJS identity + Node React SSR without fetch/init, real node/web Wasm, Chrome /motion-test/ loader and cleanup.');
+  console.log('PASS: packed ESM/CJS identity + Node React SSR without fetch/init, public Wasm loader in Node ESM/CJS, ESM+CJS declarations, Chrome /motion-test/ loader and cleanup.');
 } catch (error) {
   report.error = error.stack || String(error);
   process.exitCode = 1;

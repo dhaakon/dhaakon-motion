@@ -1,64 +1,20 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { readFile, stat, mkdir, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { resolve, extname, sep } from 'node:path';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { accessibilityProblems } from './accessibility.mjs';
 import { launchBrowser } from './browser.mjs';
+import { serveBuilt } from './serve-built.mjs';
 
-const dist = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
-await stat(resolve(dist, 'index.html')).catch(() => {
-  throw new Error('Build first: npm run docs:check');
-});
+// Every route as a deep link and as a client-side navigation, in a real Chrome. By default
+// this serves the local build; DOCS_URL=https://… checks a deployment instead, including
+// what only its own server can answer for (compression, cache headers, byte ranges).
+// The route list always comes from this checkout's docs/src/routes.ts.
+const deployment = process.env.DOCS_URL?.replace(/\/$/, '');
+const server = deployment ? null : await serveBuilt();
+const base = deployment ?? server.url;
 const registry = await readFile(new URL('../src/routes.ts', import.meta.url), 'utf8');
 const paths = [...registry.matchAll(/path: '([^']+)'/g)].map((match) => match[1]);
-const types = {
-  '.html': 'text/html',
-  '.js': 'text/javascript',
-  '.css': 'text/css',
-  '.mp4': 'video/mp4',
-  '.woff2': 'font/woff2',
-  '.svg': 'image/svg+xml',
-  '.wasm': 'application/wasm',
-};
-const server = createServer(async (request, response) => {
-  try {
-    const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
-    let file = resolve(dist, '.' + path);
-    if (file !== dist && !file.startsWith(dist + sep)) {
-      response.writeHead(403).end();
-      return;
-    }
-    if (!extname(path)) file = resolve(dist, 'index.html');
-    const content = await readFile(file);
-    const headers = {
-      'Content-Type': types[extname(file)] || 'application/octet-stream',
-      'Accept-Ranges': 'bytes',
-    };
-    const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
-    if (range) {
-      const start = Number(range[1]),
-        end = Math.min(Number(range[2] || content.length - 1), content.length - 1);
-      if (start > end) {
-        response.writeHead(416).end();
-        return;
-      }
-      response.writeHead(206, {
-        ...headers,
-        'Content-Range': `bytes ${start}-${end}/${content.length}`,
-        'Content-Length': end - start + 1,
-      });
-      response.end(content.subarray(start, end + 1));
-    } else {
-      response.writeHead(200, { ...headers, 'Content-Length': content.length });
-      response.end(content);
-    }
-  } catch {
-    response.writeHead(404).end('Not found');
-  }
-});
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const base = process.env.DOCS_URL || `http://127.0.0.1:${server.address().port}`;
+assert(paths.length > 1, 'No routes found in docs/src/routes.ts');
 const report = new URL('../../test-results/', import.meta.url);
 await mkdir(report, { recursive: true });
 let browser;
@@ -95,6 +51,29 @@ try {
     console.error(browser.events.filter((event) => event.method === 'Runtime.exceptionThrown'));
     throw new Error('Timed out: ' + description);
   };
+  // Everything that means a page is broken, not only uncaught exceptions: console.error
+  // (where React reports a failed render), failed requests, and error responses.
+  const problemsSince = (mark) =>
+    browser.events.slice(mark).flatMap((event) => {
+      const { method, params } = event;
+      if (method === 'Runtime.exceptionThrown')
+        return [
+          `exception: ${params.exceptionDetails.exception?.description ?? params.exceptionDetails.text}`,
+        ];
+      if (method === 'Runtime.consoleAPICalled' && params.type === 'error')
+        return [
+          `console.error: ${params.args.map((arg) => arg.value ?? arg.description ?? arg.type).join(' ')}`,
+        ];
+      if (method === 'Network.loadingFailed' && !params.canceled)
+        return [`request failed: ${params.errorText} (${params.type})`];
+      if (
+        method === 'Network.responseReceived' &&
+        params.response.status >= 400 &&
+        params.response.url.startsWith(base)
+      )
+        return [`HTTP ${params.response.status}: ${params.response.url}`];
+      return [];
+    });
   const ready = () =>
     waitFor(
       `document.querySelector('.page-heading h1') && !document.querySelector('.route-message[role="status"]') && !document.querySelector('.route-message[role="alert"]')`,
@@ -132,14 +111,24 @@ try {
       await browser.evaluate('void (window.__comparisonVideo = document.querySelector("video"))');
       await screenshot('svg-comparison');
     }
-    if (path === '/gesture-labs')
-      await browser.evaluate(
-        '[...document.querySelectorAll("button")].find(node => node.textContent === "ARM A TAKE")?.click()',
+    if (path === '/api') {
+      // The reference is generated from src/ at build time and fetched by the page.
+      await waitFor('document.querySelector(\'[data-testid="api-totals"]\')', 'API reference data');
+      const listed = await browser.evaluate(
+        '({ entries: document.querySelectorAll(".api-entry[data-entry]").length, exports: document.querySelectorAll(".api-export").length })',
       );
-    const errors = browser.events
-      .slice(mark)
-      .filter((event) => event.method === 'Runtime.exceptionThrown');
-    assert.deepEqual(errors, [], `Uncaught exception on ${path}`);
+      assert(listed.entries >= 10, `API page lists ${listed.entries} entry points`);
+      assert(listed.exports >= 250, `API page lists ${listed.exports} exports`);
+    }
+    if (path === '/gesture-labs') {
+      // Arm a recording, so leaving the route has a live recorder to tear down.
+      const arm = `document.querySelector('[data-testid="automation-arm"]')`;
+      assert.equal(await browser.evaluate(`Boolean(${arm})`), true, 'Automation lab arm button');
+      await browser.evaluate(`${arm}.click()`);
+      await waitFor(`${arm}.dataset.armed === 'true'`, 'automation take armed');
+    }
+    assert.deepEqual(problemsSince(mark), [], `Problems while ${path} was mounted`);
+    const leaving = browser.events.length;
     await browser.evaluate('document.querySelector(".wordmark").click()');
     await waitFor(
       'location.pathname === "/" && document.querySelector(".overview-intro")',
@@ -157,9 +146,68 @@ try {
         true,
         'MP4 stopped on unmount',
       );
+    // Teardown runs after the click above: anything it throws or logs lands here.
+    await delay(100);
+    assert.deepEqual(problemsSince(leaving), [], `Problems while ${path} was unmounting`);
     results.push({ path, deepLink: 'pass', cleanup: 'pass' });
     console.log(`PASS ${path} — deep link, runtime, cleanup`);
   }
+  // Contrast, keyboard reach of everything that scrolls, target sizes, names and roles: every route
+  // on a wide and on a narrow page. With reduced motion and at rest, so that nothing is caught
+  // halfway through a fade. The whole page is in view, because demos are mounted only near the
+  // viewport.
+  const view = (width, height, mobile = false) =>
+    browser.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile,
+    });
+  const motion = (value) =>
+    browser.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value }],
+    });
+  await motion('reduce');
+  const rest = async () => {
+    // Some demos play on, so not for ever.
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await delay(100);
+      if (!(await browser.evaluate('window.__motionSmoke.pending.size'))) return;
+    }
+  };
+  const inaccessible = [];
+  const scan = async (path, width) => {
+    await view(width, 900);
+    await view(width, await browser.evaluate('document.documentElement.scrollHeight'));
+    await rest();
+    for (const problem of await accessibilityProblems(browser))
+      inaccessible.push(`${path} at ${width}px: ${problem}`);
+  };
+  const suspended = `document.querySelectorAll('.demo-placeholder').length`;
+  let started = 0;
+  for (const path of paths) {
+    await view(1280, 900);
+    await browser.send('Page.navigate', { url: base + path });
+    await waitFor(`location.pathname === ${JSON.stringify(path)}`, 'deep route');
+    await ready();
+    const demos = await browser.evaluate(suspended);
+    if (demos) {
+      // As they are found with reduced motion, and then playing.
+      await scan(path, 1280);
+      await browser.evaluate(
+        `for (const demo of document.querySelectorAll('.demo-runtime button')) demo.click()`,
+      );
+      await waitFor(`${suspended} === 0`, `the demos of ${path}`);
+      started += demos;
+    }
+    await scan(path, 1280);
+    await scan(path, 390);
+  }
+  assert(started >= 10, `${started} suspended demos started`);
+  assert.deepEqual(inaccessible, [], 'WCAG 2.2 A and AA');
+  await motion('no-preference');
+  await view(1440, 1050);
+  console.log(`PASS ${paths.length} routes at 1280 and 390px — WCAG 2.2 A and AA (axe)`);
   await browser.send('Page.navigate', { url: base + '/#json-svg-cue-sheet' });
   await waitFor(
     'location.pathname === "/svg-cue-sheet" && document.querySelector("video")',
@@ -177,17 +225,13 @@ try {
     'location.pathname === "/" && document.querySelector(".overview-intro")',
     'forward navigation',
   );
-  await browser.send('Emulation.setDeviceMetricsOverride', {
-    width: 390,
-    height: 844,
-    deviceScaleFactor: 1,
-    mobile: true,
-  });
+  await view(390, 844, true);
   await browser.evaluate('document.querySelector(".nav-toggle").click()');
   assert.equal(
     await browser.evaluate('document.querySelector(".nav-toggle").getAttribute("aria-expanded")'),
     'true',
   );
+  assert.deepEqual(await accessibilityProblems(browser), [], 'The mobile navigation');
   await browser.evaluate(`document.querySelector('.docs-nav a[href="/transport"]').click()`);
   await waitFor(
     'location.pathname === "/transport" && document.querySelector(".lab-timecode")',
@@ -205,11 +249,37 @@ try {
   await screenshot('transport-mobile');
   await browser.send('Page.navigate', { url: base + '/not-a-feature' });
   await waitFor('document.title.startsWith("Page not found")', '404 route');
-  const media = await fetch(base + '/media/dhaakon-ink-signal-v2-1920x1080-24fps.mp4', {
-    headers: { Range: 'bytes=0-31' },
-  });
-  assert.equal(media.status, 206, 'MP4 byte-range support');
-  assert.equal((await media.arrayBuffer()).byteLength, 32);
+  assert.deepEqual(problemsSince(0), [], 'Problems anywhere in the run');
+  // Compression, cache policy and byte ranges belong to the server in front of the files.
+  // The loopback server this script starts is not that server, so these run only against
+  // a deployment (for the Docker image: DOCS_URL=http://127.0.0.1:<port> npm run docs:smoke).
+  let serverChecks = 'skipped: set DOCS_URL to check a deployment';
+  if (deployment) {
+    const media = await fetch(base + '/media/dhaakon-ink-signal-v2-1920x1080-24fps.mp4', {
+      headers: { Range: 'bytes=0-31' },
+    });
+    assert.equal(media.status, 206, 'MP4 byte-range support');
+    assert.equal((await media.arrayBuffer()).byteLength, 32);
+    const shell = await fetch(base + '/', { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.match(
+      shell.headers.get('cache-control') ?? '',
+      /no-cache|no-store|max-age=0/,
+      'The shell must be revalidated: it names fingerprinted chunks',
+    );
+    const entry = (await shell.text()).match(/src="(\/assets\/[^"]+\.js)"/)?.[1];
+    assert(entry, 'Entry script not found in the shell');
+    const script = await fetch(base + entry, { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(script.status, 200);
+    assert.match(script.headers.get('content-encoding') ?? '', /gzip|br|zstd/, 'JS is compressed');
+    assert.match(
+      script.headers.get('cache-control') ?? '',
+      /immutable|max-age=(?:[1-9]\d{5,})/,
+      'Fingerprinted assets are cached long-term',
+    );
+    const missing = await fetch(base + '/assets/not-a-chunk.js');
+    assert.equal(missing.status, 404, 'A missing chunk is a 404, not the app shell');
+    serverChecks = 'pass';
+  }
   await writeFile(
     new URL('docs-smoke.json', report),
     JSON.stringify(
@@ -217,17 +287,17 @@ try {
         base,
         testedAt: new Date().toISOString(),
         routes: results,
+        accessibility: 'pass',
         navigation: 'pass',
         mobile: 'pass',
-        media: 'pass',
+        server: serverChecks,
       },
       null,
       2,
     ),
   );
-  console.log('PASS legacy links, history, mobile navigation, 404, MP4 range requests');
+  console.log(`PASS legacy links, history, mobile navigation, 404; server checks ${serverChecks}`);
 } finally {
   await browser?.close();
-  server.closeAllConnections();
-  await new Promise((resolve) => server.close(resolve));
+  await server?.close();
 }

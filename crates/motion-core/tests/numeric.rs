@@ -1,14 +1,16 @@
 use motion_core::NumericPlan;
-use motion_ir::{Direction, Easing, Plan, Track, VERSION};
+use motion_ir::{Direction, Easing, EasingKind, Plan, Track, VERSION};
 
+/// `delay` here is the repeat delay; the leading `Track::delay` defaults to zero.
 fn track(times: &[f64], values: &[f64], direction: Direction, repeat: i32, delay: f64) -> Track {
     Track {
         id: "fixture".into(),
+        delay: 0.0,
         times: times.to_vec(),
         values: values.iter().map(|&v| vec![v]).collect(),
         easings: (1..times.len())
             .map(|_| Easing {
-                kind: "linear".into(),
+                kind: EasingKind::Linear,
                 args: vec![],
             })
             .collect(),
@@ -157,28 +159,49 @@ fn rejects_invalid_sample_without_changing_output() {
 #[test]
 fn builtins_and_parameterized_easings_have_known_samples() {
     for (kind, args, expected) in [
-        ("linear", vec![], 0.25),
-        ("easeInQuad", vec![], 0.0625),
-        ("easeOutQuad", vec![], 0.4375),
-        ("easeInOutQuad", vec![], 0.125),
-        ("easeInCubic", vec![], 0.015625),
-        ("easeOutCubic", vec![], 0.578125),
-        ("easeInOutCubic", vec![], 0.0625),
-        ("easeInQuart", vec![], 0.00390625),
-        ("easeOutQuart", vec![], 0.68359375),
-        ("easeInOutQuart", vec![], 0.03125),
-        ("easeOutBack", vec![], 0.8174096875000002),
-        ("steps", vec![3.0, 0.0], 0.0),
-        ("steps", vec![3.0, 1.0], 1.0 / 3.0),
-        ("cubicBezier", vec![0.0, 0.0, 1.0, 1.0], 0.2500041658372538),
-        ("dhaakon", vec![], 0.8256465404263054),
-        ("spring", vec![170.0, 26.0, 1.0], 0.8377453226552745),
+        (EasingKind::Linear, vec![], 0.25),
+        (EasingKind::EaseInQuad, vec![], 0.0625),
+        (EasingKind::EaseOutQuad, vec![], 0.4375),
+        (EasingKind::EaseInOutQuad, vec![], 0.125),
+        (EasingKind::EaseInCubic, vec![], 0.015625),
+        (EasingKind::EaseOutCubic, vec![], 0.578125),
+        (EasingKind::EaseInOutCubic, vec![], 0.0625),
+        (EasingKind::EaseInQuart, vec![], 0.00390625),
+        (EasingKind::EaseOutQuart, vec![], 0.68359375),
+        (EasingKind::EaseInOutQuart, vec![], 0.03125),
+        (EasingKind::EaseOutBack, vec![], 0.8174096875000002),
+        (EasingKind::Steps, vec![3.0, 0.0], 0.0),
+        (EasingKind::Steps, vec![3.0, 1.0], 1.0 / 3.0),
+        (
+            EasingKind::CubicBezier,
+            vec![0.0, 0.0, 1.0, 1.0],
+            0.2500041658372538,
+        ),
+        // The library's default `dhaakon` curve is authored as this Bezier.
+        (
+            EasingKind::CubicBezier,
+            vec![0.16, 1.0, 0.3, 1.0],
+            0.8256465404263054,
+        ),
+        // Underdamped, critically damped and overdamped springs.
+        (
+            EasingKind::Spring,
+            vec![170.0, 26.0, 1.0],
+            0.8377453226552745,
+        ),
+        (
+            EasingKind::Spring,
+            vec![100.0, 20.0, 1.0],
+            0.7130586057331392,
+        ),
+        (
+            EasingKind::Spring,
+            vec![100.0, 60.0, 1.0],
+            0.40387821779201116,
+        ),
     ] {
         let mut t = track(&[0.0, 100.0], &[0.0, 1.0], Direction::Normal, 0, 0.0);
-        t.easings[0] = Easing {
-            kind: kind.into(),
-            args,
-        };
+        t.easings[0] = Easing { kind, args };
         let mut p = compile(t);
         close(sample(&mut p, 25.0), expected);
     }
@@ -194,7 +217,7 @@ fn bounded_springs_are_finite_across_parameter_extremes() {
     ] {
         let mut t = track(&[0.0, 100.0], &[-1e100, 1e100], Direction::Normal, 0, 0.0);
         t.easings[0] = Easing {
-            kind: "spring".into(),
+            kind: EasingKind::Spring,
             args,
         };
         let mut p = compile(t);
@@ -215,28 +238,33 @@ fn empty_plan_has_an_empty_output() {
     assert!(p.values().is_empty());
 }
 
+#[cfg(feature = "json")]
 #[test]
 fn binary_and_json_creation_sample_identically() {
+    use motion_ir::BINARY_VERSION;
+    let mut fixture = track(
+        &[0.0, 0.25],
+        &[-2.0, 8.0],
+        Direction::AlternateReverse,
+        -1,
+        0.125,
+    );
+    fixture.delay = 0.0625;
     let descriptor = Plan {
         version: VERSION,
-        tracks: vec![track(
-            &[0.0, 0.25],
-            &[-2.0, 8.0],
-            Direction::AlternateReverse,
-            -1,
-            0.125,
-        )],
+        tracks: vec![fixture],
     };
     let mut json = NumericPlan::from_json(&serde_json::to_string(&descriptor).unwrap()).unwrap();
-    let mut bytes = b"DHM1".to_vec();
-    bytes.extend(VERSION.to_le_bytes());
+    let mut bytes = b"DHM2".to_vec();
+    bytes.extend(BINARY_VERSION.to_le_bytes());
     bytes.extend(1u32.to_le_bytes());
     bytes.extend(7u32.to_le_bytes());
     bytes.extend(b"fixture");
     bytes.extend(1u32.to_le_bytes());
     bytes.extend(2u32.to_le_bytes());
     bytes.extend((-1i32).to_le_bytes());
-    bytes.extend(0.125f64.to_le_bytes());
+    bytes.extend(0.0625f64.to_le_bytes()); // delay
+    bytes.extend(0.125f64.to_le_bytes()); // repeatDelay
     bytes.push(3);
     for value in [0.0f64, 0.25, -2.0, 8.0] {
         bytes.extend(value.to_le_bytes());
@@ -247,5 +275,110 @@ fn binary_and_json_creation_sample_identically() {
         json.sample(time).unwrap();
         binary.sample(time).unwrap();
         assert_eq!(json.values(), binary.values());
+    }
+}
+
+#[test]
+fn frame_aligned_lap_boundaries_start_the_next_lap_for_finite_and_infinite_repeats() {
+    // At sample frame k*N of an N-frame loop the playhead is at the start of lap k,
+    // whichever way the float quotient happens to round.
+    for fps in [24.0, 30.0, 60.0, 30000.0 / 1001.0, 24000.0 / 1001.0] {
+        let frame = 1000.0 / fps;
+        for frames in [1.0, 2.0, 5.0, 12.0, 20.0, 48.0] {
+            for repeat in [-1, 1000] {
+                let mut p = compile(track(
+                    &[0.0, frames * frame],
+                    &[0.0, 100.0],
+                    Direction::Normal,
+                    repeat,
+                    0.0,
+                ));
+                for lap in 1..=200 {
+                    let value = sample(&mut p, f64::from(lap) * frames * frame);
+                    assert!(
+                        value < 1e-6,
+                        "fps {fps}, {frames}-frame loop, lap {lap}, repeat {repeat}: {value}"
+                    );
+                }
+            }
+        }
+    }
+    // The two cases that used to disagree with the JavaScript Track.
+    let mut p = compile(track(
+        &[0.0, 20.0 * 1000.0 / 30.0],
+        &[0.0, 100.0],
+        Direction::Normal,
+        -1,
+        0.0,
+    ));
+    assert!(sample(&mut p, 260.0 * 1000.0 / 30.0) < 1e-6);
+    let mut p = compile(track(
+        &[0.0, 5.0 * 1000.0 / 24.0],
+        &[0.0, 100.0],
+        Direction::Normal,
+        -1,
+        0.0,
+    ));
+    assert!(sample(&mut p, 35.0 * 1000.0 / 24.0) < 1e-6);
+}
+
+#[test]
+fn alternate_laps_fold_at_frame_aligned_boundaries_without_a_jump() {
+    let frame = 1000.0 / 30.0;
+    let mut p = compile(track(
+        &[0.0, 20.0 * frame],
+        &[0.0, 100.0],
+        Direction::Alternate,
+        -1,
+        0.0,
+    ));
+    for lap in 1..=200 {
+        let expected = if lap % 2 == 1 { 100.0 } else { 0.0 };
+        close(sample(&mut p, f64::from(lap) * 20.0 * frame), expected);
+    }
+}
+
+#[test]
+fn delay_holds_the_first_lap_start_state_then_shifts_every_lap() {
+    for (direction, held) in [
+        (Direction::Normal, 0.0),
+        (Direction::Reverse, 10.0),
+        (Direction::Alternate, 0.0),
+        (Direction::AlternateReverse, 10.0),
+    ] {
+        let mut t = track(&[0.0, 100.0], &[0.0, 10.0], direction, 1, 20.0);
+        t.delay = 50.0;
+        let mut p = compile(t);
+        for time in [-10.0, 0.0, 25.0, 50.0] {
+            close(sample(&mut p, time), held);
+        }
+    }
+    let mut t = track(&[0.0, 100.0], &[0.0, 10.0], Direction::Normal, 1, 20.0);
+    t.delay = 50.0;
+    let mut p = compile(t);
+    // delay 50, lap 0 at 50..150, repeat delay 150..170, lap 1 at 170..270.
+    for (time, expected) in [
+        (75.0, 2.5),
+        (150.0, 10.0),
+        (160.0, 10.0),
+        (170.0, 0.0),
+        (220.0, 5.0),
+        (270.0, 10.0),
+        (5000.0, 10.0),
+    ] {
+        close(sample(&mut p, time), expected);
+    }
+}
+
+#[test]
+fn rejects_descriptors_from_other_ir_versions() {
+    for version in [1, 3] {
+        let error = NumericPlan::compile(Plan {
+            version,
+            tracks: vec![],
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.code, "VERSION_MISMATCH");
     }
 }

@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest';
-import { frameRate } from '@dhaakon/motion';
+import { frameRate, frameToMs, msToFrame, parseTime, Timeline, Tween } from '@dhaakon/motion';
 import {
   parseTimecode, formatTimecode, timecodeToFrames, framesToTimecode, timecodeToMs, addFrames,
 } from '@dhaakon/motion';
@@ -71,4 +71,15 @@ test('timecodeToMs and addFrames', () => {
   expect(timecodeToMs('00:00:01:00', nd24)).toBe(1000);
   const tc = parseTimecode('00:00:59:00', nd24);
   expect(addFrames(tc, 24, nd24)).toEqual({ hours: 0, minutes: 1, seconds: 0, frames: 0, dropFrame: false });
+});
+
+test.each([[100], [119.88], [120], [240]])('every frame at %d fps reads back, three-digit frame numbers included', (fps) => {
+  const rate = frameRate(fps);
+  for (let frame = 0; frame < rate.num / rate.den; frame += 1) {
+    const text = formatTimecode(framesToTimecode(frame, rate));
+    expect(timecodeToFrames(parseTimecode(text, rate), rate)).toBe(frame);
+    expect(msToFrame(parseTime(text, rate), rate)).toBe(frame);
+    expect(new Timeline({ frameRate: fps }).add(new Tween({ duration: 1 }), text).items[0].start).toBeCloseTo(frameToMs(frame, rate), 9);
+  }
+  expect(() => parseTimecode('00:00:00:999', rate)).toThrow(/frames must be/i);
 });

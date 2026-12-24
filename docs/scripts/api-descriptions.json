@@ -1,0 +1,68 @@
+{
+  "@dhaakon/motion": {
+    "FrameScheduler": "Runs frame tasks from one animation-frame request, so everything that shares a scheduler shares its frame. `scheduler` is the shared instance.",
+    "InertiaItem": "A decaying glide from a start value and velocity, optionally bounded. A closed-form timeline item, so it can be sought, nested and rendered offline. Scalar values only.",
+    "Line": "A straight line between two points, usable as a tween's `curve`. Also available as `Tween.Line`.",
+    "SpringItem": "A spring from one value to another with an initial velocity. A closed-form timeline item, so it can be sought, nested and rendered offline.",
+    "Tween": "Animates one value from `from` to `to` over a duration, with delay, repeats, direction and easing. Plays on its own or as an item in a `Timeline`.",
+    "clampWithRubberband": "`rubberband`, or a hard clamp to `[min, max]` when `coefficient` is `false`.",
+    "cubicBezier": "An easing function from cubic-bezier control points, as in CSS.",
+    "mix": "Linear interpolation between two numbers: `from + (to - from) * progress`.",
+    "projectFling": "Where a value moving at `velocity` (units per millisecond) comes to rest under exponential decay: `value + velocity * timeConstant`.",
+    "rubberband": "Resistance beyond a bound: `value` unchanged inside `[min, max]`, and a progressively damped overshoot outside it.",
+    "snapTo": "The point a fling should settle on. Projects the value with `projectFling`, then returns the nearest of `points`, the nearest multiple of `step`, or whatever the function returns.",
+    "spring": "A spring-shaped easing function for tweens and tracks, from `stiffness`, `damping` and `mass`. For a physical spring that carries velocity, use `SpringItem` or `MotionValue.spring()`.",
+    "stagger": "Returns a function from an index to a time, `start + index * interval`, for offsetting a list of items.",
+    "DEFAULT_SHEET_LIMITS": "The size limits `validateSheet` and `loadSheet` apply unless given others: nesting depth, node, item and keyframe counts, and source length.",
+    "defaultRenderContext": "The context a timeline item is sampled with when none is given: forwards, firing cues.",
+    "Easing": "The built-in easing functions, by name. Each name can be used as a string wherever an easing is accepted.",
+    "scheduler": "The shared `FrameScheduler` that tweens, springs, transports and the React entry use unless given another. Its lag smoothing is on: `lagSmoothing(500, 33)`."
+  },
+  "@dhaakon/motion/react": {
+    "createMotionComponent": "Make a `motion` component from any element type or ref-forwarding component.",
+    "CssMotionConfig": "Provides CSS timing tokens to the `cssMotion` elements beneath it, merged over a parent's.",
+    "Motion": "Render-prop animation: tweens `from` to `to` and calls `children(value, controls)` on each update.",
+    "MotionConfig": "Sets the default transition, frame rate and reduced-motion policy (`'user'`, `'always'` or `'never'`) for everything beneath it.",
+    "Reveal": "A `motion.div` that animates from `from` to `to` when it scrolls into view. Observes once unless `once={false}`.",
+    "useDragControls": "Controls for starting a drag from another element, such as a handle. Pass the result as `dragControls` and call `start(event)` from the handle's pointerdown.",
+    "useIsHovered": "Whether a pointer is over the element, as React state.",
+    "useIsPressed": "Whether the element is being pressed, as React state.",
+    "useMotionValueState": "Subscribes to a `MotionValue` and returns its current value as React state, re-rendering on every change.",
+    "usePinch": "Binds pinch, rotate and two-finger pan on the element to the given motion values, and zooms with the wheel and a double click. See `transformGesture` in the gesture entry.",
+    "useReducedMotion": "Whether motion is reduced here: the nearest `MotionConfig` policy, which by default follows the `prefers-reduced-motion` media query.",
+    "useScrub": "Makes the element scrub a transport by dragging: the one given, or the nearest `<Transport>`. See `scrub` in the gesture entry.",
+    "cssMotion": "Elements whose CSS is animated by the browser through Web Animations: `cssMotion.div`, `section`, `article`, `span` and `button`. Use `createCssMotionComponent` for anything else."
+  },
+  "@dhaakon/motion/css": {
+    "defaultCssMotionTokens": "The timing tokens used when none are supplied: `surface.enter` (360 ms), `surface.exit` (120 ms) and `feedback` (200 ms)."
+  },
+  "@dhaakon/motion/gesture": {
+    "createGestureArena": "Create a `GestureArena` for an element and a list of recognizers. Dispose it to remove its listeners.",
+    "drag": "Make an element drag a `MotionValue`, or an `{ x, y }` pair, with bounds, rubberbanding, momentum, snapping and optional keyboard control. Returns controls with `dispose()`.",
+    "gestureToTrack": "Turn a recorded pointer stream into a `Track` of keyframes at a frame rate, optionally simplified.",
+    "hover": "Track whether a pointer is over an element, as a `MotionValue<boolean>`.",
+    "hoverRecognizer": "Recognizes a pointer entering and leaving the element.",
+    "longPressRecognizer": "Recognizes a press held in place for `duration` milliseconds.",
+    "panRecognizer": "Recognizes a one-pointer drag: on one axis, on either, or locked to whichever moves first.",
+    "pinchRecognizer": "Recognizes two pointers moving apart or together, reporting `scale`.",
+    "press": "Track whether an element is being pressed, as a `MotionValue<boolean>`.",
+    "pressRecognizer": "Recognizes pointer down and release, for pressed state.",
+    "replay": "Dispatch a recording's pointer events on an element, in real time or through a `ManualDriver`.",
+    "rotateRecognizer": "Recognizes two pointers turning about their centre, reporting `rotation`.",
+    "scrub": "Make an element scrub a `Transport` by dragging, with optional fling and snapping to frames or markers. Returns `{ dispose }`.",
+    "swipeRecognizer": "Recognizes a fast directional flick, decided when the pointer is released.",
+    "tapRecognizer": "Recognizes a tap, or `count` taps in quick succession, by pointer, by keyboard or by assistive technology.",
+    "wheelRecognizer": "Recognizes wheel and trackpad scrolling as a gesture. Listens passively unless `passive: false`."
+  },
+  "@dhaakon/motion/testing": {
+    "FakeAudioContext": "A stand-in `AudioContext` that records the buffer sources created on it. Set `currentTime` yourself to move its clock.",
+    "FakeAudioParam": "A stand-in `AudioParam` that records the ramps and targets scheduled on it.",
+    "FakeBufferSource": "A stand-in `AudioBufferSourceNode` that records when it was started and stopped, and with what offset and duration.",
+    "FakeGainNode": "A stand-in `GainNode` whose `gain` is a `FakeAudioParam`.",
+    "FakeMIDIOutput": "A stand-in MIDI output port that records every message sent. `notesOn` lists the notes still sounding.",
+    "FakeOfflineAudioContext": "A stand-in `OfflineAudioContext`: a `FakeAudioContext` whose `startRendering()` resolves with a buffer-shaped object.",
+    "fling": "Dispatch a synthetic flick on an element: a pointer down at `from`, moves at `velocity`, then a release.",
+    "replayGesture": "`replay` from the gesture entry, re-exported for tests.",
+    "stroke": "Dispatch a synthetic pointer stroke through a list of `[x, y, time]` points."
+  }
+}

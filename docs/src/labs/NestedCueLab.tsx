@@ -21,7 +21,7 @@ function NestedCueLab() {
       name: 'TITLES',
       repeat: 1,
       repeatDelay: '6f',
-      yoyo: true,
+      direction: 'alternate',
     })
       .marker('TITLE-IN', 0)
       .cue('KEY', '12f', log('KEY TITLE'))
@@ -106,7 +106,7 @@ function NestedCueLab() {
 export { NestedCueLab };
 export const exampleCode = `import { Timeline, Transport, Tween } from '@dhaakon/motion';
 
-const titles = new Timeline({ frameRate: 24, repeat: 1, yoyo: true })
+const titles = new Timeline({ frameRate: 24, repeat: 1, direction: 'alternate' })
   .add(new Tween({ from: 0, to: 1, duration: '24f' }), 0)
   .cue('KEY', '12f', event => console.log(event.direction));
 const master = new Timeline({ frameRate: 24 })

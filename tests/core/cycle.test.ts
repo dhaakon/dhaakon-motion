@@ -25,3 +25,12 @@ test('activeDuration and totalDuration account for repeats and delay', () => {
   expect(totalDuration({ ...cycle, delay: 20 })).toBe(20 + 100 * 3 + 10 * 2);
   expect(activeDuration({ duration: 100, repeat: Infinity, repeatDelay: 0 })).toBe(Infinity);
 });
+
+test('a zero-duration cycle is at its start until the delay has passed', () => {
+  const spec = { duration: 0, delay: 500, repeat: 0, repeatDelay: 0, direction: 'normal' as const, reversed: false };
+  expect(sampleCycle(spec, 0).progress).toBe(0);
+  expect(sampleCycle(spec, 499).progress).toBe(0);
+  expect(sampleCycle(spec, 500).progress).toBe(1);
+  expect(sampleCycle({ ...spec, delay: 0 }, 0).progress).toBe(1);
+  expect(sampleCycle({ ...spec, direction: 'reverse' }, 0).progress).toBe(1);
+});

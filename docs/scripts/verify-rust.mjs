@@ -10,7 +10,7 @@ import { serveBuilt } from './serve-built.mjs';
 const manifest = JSON.parse(
   await readFile(new URL('../../wasm/manifest.json', import.meta.url), 'utf8'),
 );
-const expectedBinary = manifest.artifacts['wasm/web/motion_wasm_bg.wasm'];
+const expectedBinary = manifest.artifacts['wasm/motion_wasm_bg.wasm'];
 const server = process.env.DOCS_URL ? null : await serveBuilt();
 const base = (process.env.DOCS_URL || server.url).replace(/\/$/, '');
 const reportDirectory = new URL('../../test-results/', import.meta.url);

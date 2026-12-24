@@ -18,6 +18,16 @@ export default defineConfig({
   clean: true,
   splitting: false,
   sourcemap: true,
-  external: ['@dhaakon/motion', '@dhaakon/motion/css', '@dhaakon/motion/gesture', 'react', 'react-dom', 'react/jsx-runtime', 'three'],
-  outExtension({ format }) { return { js: format === 'cjs' ? '.cjs' : '.js' }; },
+  external: [
+    '@dhaakon/motion',
+    '@dhaakon/motion/css',
+    '@dhaakon/motion/gesture',
+    'react',
+    'react-dom',
+    'react/jsx-runtime',
+    'three',
+  ],
+  outExtension({ format }) {
+    return { js: format === 'cjs' ? '.cjs' : '.js' };
+  },
 });

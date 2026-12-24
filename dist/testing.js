@@ -2,7 +2,6 @@
 import {
   FrameScheduler,
   scheduler,
-  Tween,
   Timeline,
   frameRate,
   parseTime
@@ -43,8 +42,13 @@ function installFrameDriver(driver = new ManualDriver()) {
 }
 function installOnScheduler(target, driver) {
   const previous = target.driver;
+  const [threshold, frame] = target.lag;
   target.setDriver(driver);
-  return () => target.setDriver(previous);
+  target.lagSmoothing(0);
+  return () => {
+    target.setDriver(previous);
+    target.lagSmoothing(threshold, frame);
+  };
 }
 function recordValues(tween) {
   const values = [];
@@ -66,7 +70,8 @@ function runUntil(driver, predicate, options = {}) {
     if (predicate()) return;
     driver.advance(1e3 * rate.den / rate.num);
   }
-  if (!predicate()) throw new Error(`runUntil: predicate was still false after ${maxFrames} frames`);
+  if (!predicate())
+    throw new Error(`runUntil: predicate was still false after ${maxFrames} frames`);
 }
 function sample(timeline, times, frameRateInput) {
   const rate = frameRateInput ? frameRate(frameRateInput) : timeline.frameRate;
@@ -80,8 +85,9 @@ function collectTweenValues(timeline, prefix) {
   const values = {};
   timeline.items.forEach((entry, index) => {
     const key = entry.item.name ?? `${prefix}${index}`;
-    if (entry.item instanceof Timeline) Object.assign(values, collectTweenValues(entry.item, `${key}.`));
-    else if (entry.item instanceof Tween) values[key] = entry.item.value;
+    if (entry.item instanceof Timeline)
+      Object.assign(values, collectTweenValues(entry.item, `${key}.`));
+    else if ("value" in entry.item) values[key] = entry.item.value;
   });
   return values;
 }
@@ -103,13 +109,18 @@ function expectSample(timeline, at, expected, options = {}) {
   for (const [key, expectedValue] of Object.entries(expected)) {
     const actual = values[key];
     const matches = typeof expectedValue === "number" && typeof actual === "number" ? Math.abs(actual - expectedValue) <= tolerance : JSON.stringify(actual) === JSON.stringify(expectedValue);
-    if (!matches) mismatches.push(`  "${key}": expected ${JSON.stringify(expectedValue)}, got ${JSON.stringify(actual)}`);
+    if (!matches)
+      mismatches.push(
+        `  "${key}": expected ${JSON.stringify(expectedValue)}, got ${JSON.stringify(actual)}`
+      );
   }
   if (mismatches.length) {
-    throw new Error(`expectSample: at ${ms}ms (${JSON.stringify(at)})
+    throw new Error(
+      `expectSample: at ${ms}ms (${JSON.stringify(at)})
 ${mismatches.join("\n")}
 
-${timeline.toAscii()}`);
+${timeline.toAscii()}`
+    );
   }
 }
 function installPointerEvents() {
@@ -142,17 +153,20 @@ function installPointerEvents() {
     scope.PointerEvent = TestPointerEvent;
   }
   const captures = /* @__PURE__ */ new WeakMap();
-  if (elementPrototype && !elementPrototype.setPointerCapture) elementPrototype.setPointerCapture = function(id) {
-    const set = captures.get(this) ?? /* @__PURE__ */ new Set();
-    set.add(id);
-    captures.set(this, set);
-  };
-  if (elementPrototype && !elementPrototype.releasePointerCapture) elementPrototype.releasePointerCapture = function(id) {
-    captures.get(this)?.delete(id);
-  };
-  if (elementPrototype && !elementPrototype.hasPointerCapture) elementPrototype.hasPointerCapture = function(id) {
-    return captures.get(this)?.has(id) ?? false;
-  };
+  if (elementPrototype && !elementPrototype.setPointerCapture)
+    elementPrototype.setPointerCapture = function(id) {
+      const set = captures.get(this) ?? /* @__PURE__ */ new Set();
+      set.add(id);
+      captures.set(this, set);
+    };
+  if (elementPrototype && !elementPrototype.releasePointerCapture)
+    elementPrototype.releasePointerCapture = function(id) {
+      captures.get(this)?.delete(id);
+    };
+  if (elementPrototype && !elementPrototype.hasPointerCapture)
+    elementPrototype.hasPointerCapture = function(id) {
+      return captures.get(this)?.has(id) ?? false;
+    };
   return () => {
     if (previous) scope.PointerEvent = previous;
     else Reflect.deleteProperty(scope, "PointerEvent");
@@ -170,13 +184,33 @@ function pointer(element, options = {}) {
   const dispatch = (kind, x, y, t) => {
     last = { x, y, t };
     const name = `pointer${kind === "cancel" ? "cancel" : kind}`;
-    const event = new PointerEvent(name, { bubbles: true, cancelable: true, pointerId: id, pointerType: type, clientX: x, clientY: y, button: 0, buttons: kind === "up" || kind === "cancel" ? 0 : 1, isPrimary: id === 1 });
+    const event = new PointerEvent(name, {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      pointerId: id,
+      pointerType: type,
+      clientX: x,
+      clientY: y,
+      button: 0,
+      buttons: kind === "up" || kind === "cancel" ? 0 : 1,
+      isPrimary: id === 1
+    });
     Object.defineProperty(event, "timeStamp", { value: t });
-    if (options.coalesced?.length && kind === "move") Object.defineProperty(event, "getCoalescedEvents", { value: () => options.coalesced.map(([cx, cy, ct]) => {
-      const sample2 = new PointerEvent("pointermove", { pointerId: id, pointerType: type, clientX: cx, clientY: cy, buttons: 1 });
-      Object.defineProperty(sample2, "timeStamp", { value: ct });
-      return sample2;
-    }) });
+    if (options.coalesced?.length && kind === "move")
+      Object.defineProperty(event, "getCoalescedEvents", {
+        value: () => options.coalesced.map(([cx, cy, ct]) => {
+          const sample2 = new PointerEvent("pointermove", {
+            pointerId: id,
+            pointerType: type,
+            clientX: cx,
+            clientY: cy,
+            buttons: 1
+          });
+          Object.defineProperty(sample2, "timeStamp", { value: ct });
+          return sample2;
+        })
+      });
     element.dispatchEvent(event);
     return event;
   };
@@ -210,7 +244,11 @@ async function fling(element, options) {
   stream.down(options.from[0], options.from[1], 0);
   for (let index = 1; index <= frames; index += 1) {
     const t = duration * index / frames;
-    stream.move(options.from[0] + options.velocity[0] * t, options.from[1] + options.velocity[1] * t, t);
+    stream.move(
+      options.from[0] + options.velocity[0] * t,
+      options.from[1] + options.velocity[1] * t,
+      t
+    );
   }
   stream.up(void 0, void 0, duration);
 }
@@ -233,7 +271,9 @@ function measureLatency(element, motionValue) {
   });
 }
 var FakeAudioParam = class {
-  value = 0;
+  constructor(value = 0) {
+    this.value = value;
+  }
   calls = [];
   linearRampToValueAtTime(value, time) {
     this.value = value;
@@ -244,48 +284,59 @@ var FakeAudioParam = class {
     this.calls.push({ type: "target", value, time });
   }
 };
-var FakeGainNode = class {
-  gain = new FakeAudioParam();
-  connect() {
-    return this;
+var FakeAudioNode = class {
+  constructor(context) {
+    this.context = context;
+  }
+  outputs = [];
+  connect(target) {
+    this.outputs.push(target);
+    return target;
   }
   disconnect() {
+    this.outputs = [];
   }
 };
-var FakeBufferSource = class {
+var FakeGainNode = class extends FakeAudioNode {
+  gain = new FakeAudioParam(1);
+};
+var FakeBufferSource = class extends FakeAudioNode {
   buffer = null;
   loop = false;
-  playbackRate = new FakeAudioParam();
+  playbackRate = new FakeAudioParam(1);
   started = false;
   stopped = false;
+  /** The `when` and `offset` given to `start()`, in seconds. */
   startTime = 0;
   startOffset = 0;
-  connect() {
-    return this;
-  }
-  disconnect() {
-  }
-  start(when = 0, offset = 0) {
+  /** The `duration` given to `start()`, in seconds of buffer content. `undefined` when none was: the source plays until its buffer ends, or for ever if it loops. */
+  startDuration = void 0;
+  /** The context time `stop()` takes effect at: its `when`, or the context's current time if that is later. `undefined` until `stop()` is called. */
+  stopTime = void 0;
+  start(when = 0, offset = 0, duration) {
     this.started = true;
     this.startTime = when;
     this.startOffset = offset;
+    this.startDuration = duration;
   }
-  stop() {
+  stop(when = 0) {
     this.stopped = true;
+    this.stopTime = Math.max(when, this.context?.currentTime ?? 0);
   }
 };
 var FakeAudioContext = class {
   currentTime = 0;
   state = "running";
-  destination = {};
+  destination = new FakeAudioNode(this);
+  /** Every buffer source created, in order. */
   sources = [];
   createBufferSource() {
-    const source = new FakeBufferSource();
+    const source = new FakeBufferSource(this);
     this.sources.push(source);
     return source;
   }
   createGain() {
-    return new FakeGainNode();
+    return new FakeGainNode(this);
   }
   async resume() {
     this.state = "running";
@@ -298,7 +349,11 @@ var FakeOfflineAudioContext = class extends FakeAudioContext {
     this.sampleRate = sampleRate;
   }
   async startRendering() {
-    return { length: this.length, sampleRate: this.sampleRate, duration: this.length / this.sampleRate };
+    return {
+      length: this.length,
+      sampleRate: this.sampleRate,
+      duration: this.length / this.sampleRate
+    };
   }
 };
 function fakeAudioContext() {
@@ -315,12 +370,36 @@ var FakeMIDIOutput = class {
   send(data, timestamp) {
     this.sent.push({ data: Array.from(data), timestamp });
   }
+  /**
+   * `[channel, note]` for each note a device on this port would still be sounding: one that was
+   * sent a note-on and has not had a note-off for each since. Reads one message per `send()`.
+   */
+  get notesOn() {
+    const held = /* @__PURE__ */ new Map();
+    for (const {
+      data: [status, note, velocity]
+    } of this.sent) {
+      const kind = status & 240;
+      const channel = status & 15;
+      const key = channel << 7 | note;
+      if (kind === 144 && velocity > 0) held.set(key, (held.get(key) ?? 0) + 1);
+      else if (kind === 128 || kind === 144) {
+        const left = (held.get(key) ?? 0) - 1;
+        if (left > 0) held.set(key, left);
+        else held.delete(key);
+      } else if (kind === 176 && (note === 120 || note >= 123)) {
+        for (const other of [...held.keys()]) if (other >> 7 === channel) held.delete(other);
+      }
+    }
+    return [...held.keys()].sort((a, b) => a - b).map((key) => [key >> 7, key & 127]);
+  }
 };
 function fakeMidiPort() {
   return new FakeMIDIOutput();
 }
 export {
   FakeAudioContext,
+  FakeAudioNode,
   FakeAudioParam,
   FakeBufferSource,
   FakeGainNode,

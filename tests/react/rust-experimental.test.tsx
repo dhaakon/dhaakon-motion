@@ -50,14 +50,7 @@ function deferred<T>() {
 // Opaque ownership instrumentation only. It never evaluates numeric state and
 // cannot serve as evidence of actual Wasm execution; the Chrome verifier does.
 function ownedRuntime(): WasmRuntime {
-  return {
-    backend: 'wasm',
-    abiVersion: 1,
-    createEvaluator: vi.fn(() => {
-      throw new Error('Ownership double does not evaluate');
-    }),
-    dispose: vi.fn(),
-  };
+  return { disposed: false, dispose: vi.fn() };
 }
 
 beforeEach(() => {

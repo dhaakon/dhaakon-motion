@@ -12,14 +12,10 @@ import '../labs/rust/rust.css';
 const integration = `import { Timeline, Transport } from '@dhaakon/motion';
 import { compileTracks, createCompiledPlayer,
   loadWasmRuntime } from '@dhaakon/motion/compiled';
-import wasmUrl from '@dhaakon/motion/wasm/web/motion_wasm_bg.wasm?url';
 
 // Run in an owned React effect or application startup, not during render.
-const runtime = await loadWasmRuntime(async () => {
-  const bindings = await import('@dhaakon/motion/wasm/web/motion_wasm.js');
-  const module = await bindings.default({ module_or_path: wasmUrl });
-  return { bindings, memory: module.memory };
-});
+// Vite and webpack emit the binary as an asset; nothing is fetched before this call.
+const runtime = await loadWasmRuntime();
 const plan = compileTracks([{
   id: 'aperture', frameRate: 60, easing: 'dhaakon',
   keyframes: [
@@ -28,8 +24,8 @@ const plan = compileTracks([{
   ],
 }], { requirePortable: true });
 const player = createCompiledPlayer(plan, {
-  backend: 'wasm', runtime,
-  bindings: { aperture: (value) => draw(value) }, // your SVG/Canvas writer
+  runtime, // engine: 'auto' uses the kernel, or compiled JS with a diagnostic
+  targets: { aperture: (value) => draw(value) }, // your SVG/Canvas writer
 });
 const transport = new Transport({
   root: new Timeline({ frameRate: 60 }).add(player), frameRate: 60,
@@ -97,7 +93,7 @@ export default function RustExperimentalPage() {
     try {
       const plan = compileTracks(createScoreInputs(), { requirePortable: true });
       const next = await verifyScore(
-        plan.ir,
+        plan,
         runtime,
         SCORE_FRAMES,
         SCORE_FPS,
@@ -147,7 +143,7 @@ export default function RustExperimentalPage() {
           </strong>
           <p>
             {status === 'ready'
-              ? `ABI 1 / f64 / ${loadMs.toFixed(0)} ms module load + initialization (cache dependent)`
+              ? `ABI 2 / f64 / ${loadMs.toFixed(0)} ms module load + initialization (cache dependent)`
               : 'The binary is fetched only when you opt in. No engine defaults change.'}
           </p>
         </div>
@@ -199,8 +195,8 @@ export default function RustExperimentalPage() {
           </h2>
           <p>
             Run the entire 720-frame vector score forward, backward, and in a permuted order.
-            Compare every numeric channel from the real Wasm kernel against the independent JS
-            reference.
+            Compare every value the real Wasm kernel hands a renderer against the compiled
+            JavaScript engine: numbers within a tolerance, colours and lengths exactly.
           </p>
           <button
             className="rust-primary"
@@ -241,7 +237,7 @@ export default function RustExperimentalPage() {
               : '720 frames × 3 traversal orders'}
           </p>
           <p>
-            Acceptance: |Δ| / max(1, |JS|) ≤ 10⁻⁹.
+            Acceptance: numbers |Δ| / max(1, |JS|) ≤ 10⁻⁹; strings identical.
             <br />
             This verifies state, not identical SVG pixels, audio or video export.
           </p>
@@ -283,7 +279,7 @@ export default function RustExperimentalPage() {
         <summary>React ownership & Vite integration pattern</summary>
         <Code>{integration}</Code>
         <p className="rust-caption">
-          The ?url suffix is Vite-specific. The generated loader also accepts bytes or a
+          Where a bundler does not emit the binary, pass loadWasmRuntime a URL, bytes or a
           WebAssembly.Module. Acquire resources in effects and keep shared runtimes caller-owned.
         </p>
       </details>

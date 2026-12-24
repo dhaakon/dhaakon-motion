@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Keyframe, TrackOptions, Track } from '@dhaakon/motion';
-import { M as MotionValueShape, d as FrameInfo, a as TransportOutput } from './transport-BfypQYnz.cjs';
+import { M as MotionValueShape } from './interpolate-vldsdzfF.cjs';
+import { i as FrameInfo, g as TransportOutput } from './transport-lUODtKWE.cjs';
 
 /** One `renderer.render()` (or `composer.render()`) per tick, after every value for that instant has been written. */
 declare function threeOutput(options: {

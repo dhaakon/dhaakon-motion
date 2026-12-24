@@ -59,7 +59,9 @@ function el(tag, attrs = {}, ...children) {
 }
 function mountInspector(transport, options = {}) {
   const container = options.container ?? document.body;
-  const root = el("div", { class: `dhk-inspector${options.theme === "paper" ? " dhk-inspector--paper" : ""}` });
+  const root = el("div", {
+    class: `dhk-inspector${options.theme === "paper" ? " dhk-inspector--paper" : ""}`
+  });
   const styleTag = el("style", {}, STYLE);
   root.append(styleTag);
   const playButton = el("button", { type: "button" }, "\u25B6");
@@ -112,7 +114,10 @@ function mountInspector(transport, options = {}) {
         const vx = (last.x - first.x) / dt;
         const vy = (last.y - first.y) / dt;
         const path = document.createElementNS(svg.namespaceURI, "path");
-        path.setAttribute("d", history.map((point2, index) => `${index ? "L" : "M"}${point2.x},${point2.y}`).join(" "));
+        path.setAttribute(
+          "d",
+          history.map((point2, index) => `${index ? "L" : "M"}${point2.x},${point2.y}`).join(" ")
+        );
         const vector = document.createElementNS(svg.namespaceURI, "line");
         vector.setAttribute("x1", String(last.x));
         vector.setAttribute("y1", String(last.y));
@@ -151,8 +156,8 @@ function mountInspector(transport, options = {}) {
       state.remove();
     });
   }
-  let looping = false;
-  let collapsed = options.collapsed ?? false;
+  let looping = transport.loop != null;
+  const collapsed = options.collapsed ?? false;
   lanes.hidden = collapsed;
   const setRate = (rate) => {
     transport.setRate(rate);
@@ -162,11 +167,22 @@ function mountInspector(transport, options = {}) {
   stopButton.addEventListener("click", () => transport.stop());
   stepBackButton.addEventListener("click", () => transport.step(-1));
   stepFwdButton.addEventListener("click", () => transport.step(1));
-  rateDownButton.addEventListener("click", () => setRate(Math.max(-8, transport.rate - (transport.rate > 0 ? 0.5 : -0.5))));
-  rateUpButton.addEventListener("click", () => setRate(Math.min(8, transport.rate + (transport.rate >= 0 ? 0.5 : -0.5))));
+  rateDownButton.addEventListener(
+    "click",
+    () => setRate(Math.max(-8, transport.rate - (transport.rate > 0 ? 0.5 : -0.5)))
+  );
+  rateUpButton.addEventListener(
+    "click",
+    () => setRate(Math.min(8, transport.rate + (transport.rate >= 0 ? 0.5 : -0.5)))
+  );
+  loopButton.style.opacity = looping ? "1" : ".5";
   loopButton.addEventListener("click", () => {
     looping = !looping;
-    transport.setLoop(looping);
+    try {
+      transport.setLoop(looping);
+    } catch {
+      looping = false;
+    }
     loopButton.style.opacity = looping ? "1" : ".5";
   });
   copyButton.addEventListener("click", () => {
@@ -192,7 +208,11 @@ function mountInspector(transport, options = {}) {
   });
   const onKeydown = (event) => {
     const target = event.target;
-    if (target && ["INPUT", "TEXTAREA"].includes(target.tagName)) return;
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (target && !root.contains(target) && (target.isContentEditable || target.closest?.(
+      'input, textarea, select, button, a[href], [role="button"], [role="slider"], [tabindex]:not([tabindex="-1"])'
+    )))
+      return;
     const step = event.shiftKey ? 10 : 1;
     if (event.key === " ") {
       event.preventDefault();
@@ -215,7 +235,11 @@ function mountInspector(transport, options = {}) {
   const laneNodes = /* @__PURE__ */ new Map();
   function renderLanes(node, depth, into, total) {
     const row = el("div", { class: "dhk-lane" });
-    const name = el("span", { class: "dhk-lane-name" }, `${"  ".repeat(depth)}${node.name ?? node.kind}`);
+    const name = el(
+      "span",
+      { class: "dhk-lane-name" },
+      `${"  ".repeat(depth)}${node.name ?? node.kind}`
+    );
     const trackWrap = el("div", {});
     const track = el("div", { class: "dhk-lane-track" });
     const barEl = el("div", { class: "dhk-lane-bar" });
@@ -228,8 +252,16 @@ function mountInspector(transport, options = {}) {
     const span = Math.max(1, total);
     barEl.style.left = `${node.start / span * 100}%`;
     barEl.style.width = `${Math.max(0.5, (node.end - node.start) / span * 100)}%`;
-    for (const marker of node.markers) marks.append(el("div", { class: "dhk-mark", style: `left:${marker.time / span * 100}%` }));
-    for (const cue of node.cues) marks.append(el("div", { class: `dhk-cue`, "data-cue": cue.name, style: `left:${cue.time / span * 100}%` }));
+    for (const marker of node.markers)
+      marks.append(el("div", { class: "dhk-mark", style: `left:${marker.time / span * 100}%` }));
+    for (const cue of node.cues)
+      marks.append(
+        el("div", {
+          class: `dhk-cue`,
+          "data-cue": cue.name,
+          style: `left:${cue.time / span * 100}%`
+        })
+      );
     for (const child of node.children) renderLanes(child, depth + 1, into, total);
   }
   function rebuildLanes() {
@@ -241,8 +273,18 @@ function mountInspector(transport, options = {}) {
       const row = el("div", { class: "dhk-lane" });
       row.append(el("span", { class: "dhk-lane-name" }, "timeline"));
       const marks = el("div", { class: "dhk-lane-marks" });
-      for (const marker of inspected.markers) marks.append(el("div", { class: "dhk-mark", style: `left:${marker.time / total * 100}%` }));
-      for (const cue of inspected.cues) marks.append(el("div", { class: "dhk-cue", "data-cue": cue.name, style: `left:${cue.time / total * 100}%` }));
+      for (const marker of inspected.markers)
+        marks.append(
+          el("div", { class: "dhk-mark", style: `left:${marker.time / total * 100}%` })
+        );
+      for (const cue of inspected.cues)
+        marks.append(
+          el("div", {
+            class: "dhk-cue",
+            "data-cue": cue.name,
+            style: `left:${cue.time / total * 100}%`
+          })
+        );
       row.append(marks);
       lanes.append(row);
     }
@@ -253,28 +295,40 @@ function mountInspector(transport, options = {}) {
   function updateFrom(info) {
     timeLabel.textContent = info.timecode;
     const duration = Number.isFinite(transport.duration) ? transport.duration : 0;
-    if (!scrubbing) scrubber.value = String(duration ? Math.round(info.time / duration * 1e3) : 0);
+    if (!scrubbing)
+      scrubber.value = String(duration ? Math.round(info.time / duration * 1e3) : 0);
     playButton.textContent = transport.state === "playing" ? "\u23F8" : "\u25B6";
     for (const cue of info.cues ?? []) {
       lanes.querySelectorAll(`[data-cue="${cssEscape(cue.name)}"]`).forEach((node) => {
         node.classList.add("dhk-cue--fired");
         const existing = flashTimers.get(node);
         if (existing) clearTimeout(existing);
-        flashTimers.set(node, setTimeout(() => node.classList.remove("dhk-cue--fired"), 220));
+        flashTimers.set(
+          node,
+          setTimeout(() => node.classList.remove("dhk-cue--fired"), 220)
+        );
       });
     }
   }
-  updateFrom({ time: transport.time, frame: transport.frame, timecode: transport.timecode, delta: 0, rate: transport.rate, direction: 1, frameRate: transport.frameRate });
-  let rebuildQueued = false;
+  updateFrom({
+    time: transport.time,
+    frame: transport.frame,
+    timecode: transport.timecode,
+    delta: 0,
+    rate: transport.rate,
+    direction: 1,
+    frameRate: transport.frameRate
+  });
+  let builtRevision = transport.root.revision;
+  let mounted = true;
   const unsubscribeTick = transport.subscribe((info) => {
-    updateFrom(info);
-    if (!rebuildQueued) {
-      rebuildQueued = true;
-      queueMicrotask(() => {
-        rebuildQueued = false;
-        rebuildLanes();
-      });
+    if (transport.root.revision !== builtRevision) {
+      builtRevision = transport.root.revision;
+      for (const timer of flashTimers.values()) clearTimeout(timer);
+      flashTimers.clear();
+      rebuildLanes();
     }
+    updateFrom(info);
   });
   const detachStateOutput = transport.attach({
     name: "devtools",
@@ -284,6 +338,8 @@ function mountInspector(transport, options = {}) {
   });
   return {
     unmount() {
+      if (!mounted) return;
+      mounted = false;
       unsubscribeTick();
       detachStateOutput();
       document.removeEventListener("keydown", onKeydown);

@@ -5,7 +5,7 @@ export default function OfflinePage() {
     <>
       <Example
         title="Deterministic state sampling"
-        description="Two freshly constructed timelines produce 49 inclusive state samples, then compare hashes. This tests state determinism, not pixel identity or separate worker processes."
+        description="Two freshly constructed timelines each produce 49 state samples (frames 0 to 47 of a half-open range, plus the end state with includeEnd), then compare hashes. This tests state determinism, not pixel identity or separate worker processes."
         code={exampleCode}
       >
         <OfflineRenderLab />

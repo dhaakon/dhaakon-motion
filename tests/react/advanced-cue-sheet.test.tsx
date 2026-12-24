@@ -56,7 +56,7 @@ describe('advanced JSON cue sheet demo', () => {
       within(screen.getByRole('navigation', { name: 'Composition acts' })).getAllByRole('button'),
     ).toHaveLength(5);
     pause();
-    fireEvent.click(screen.getByRole('button', { name: 'Seek to LOCK' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Seek to LOCK / }));
     expect(screen.getByTestId('advanced-cue-reveal').getAttribute('width')).toBe('650');
     expect(screen.getByTestId('advanced-cue-type').getAttribute('opacity')).toBe('1');
     expect(
@@ -77,7 +77,7 @@ describe('advanced JSON cue sheet demo', () => {
     render(<AdvancedCueSheetShowcase />);
     await ready();
     pause();
-    fireEvent.click(screen.getByRole('button', { name: 'Seek to LOCK' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Seek to LOCK / }));
     const edited = editorSheet();
     const scene = edited.items
       .flatMap((item) => item.items ?? [])
@@ -98,7 +98,7 @@ describe('advanced JSON cue sheet demo', () => {
     render(<AdvancedCueSheetShowcase />);
     await ready();
     pause();
-    fireEvent.click(screen.getByRole('button', { name: 'Seek to LOCK' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Seek to LOCK / }));
     const edited = editorSheet();
     for (const group of edited.items)
       group.items = group.items?.filter((item) => item.target !== 'ink');
@@ -114,7 +114,7 @@ describe('advanced JSON cue sheet demo', () => {
     render(<AdvancedCueSheetShowcase />);
     await ready();
     pause();
-    fireEvent.click(screen.getByRole('button', { name: 'Seek to LOCK' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Seek to LOCK / }));
     const stage = screen.getByTestId('advanced-cue-stage');
     fireEvent.click(screen.getByRole('button', { name: 'Solo ink' }));
     expect(stage.querySelector('[data-layer="trace"]')?.getAttribute('display')).toBe('none');
@@ -122,7 +122,7 @@ describe('advanced JSON cue sheet demo', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mute ink' }));
     expect(stage.querySelector('[data-layer="ink"]')?.getAttribute('display')).toBe('none');
     fireEvent.click(screen.getByRole('button', { name: 'Exploded view' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Inspect shards' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Inspect shards / }));
     expect(screen.getByLabelText('Selected target values').textContent).toContain('explode');
     fireEvent.click(screen.getByRole('button', { name: 'Restore layers' }));
     expect(stage.querySelector('[data-layer="trace"]')?.getAttribute('display')).toBe('inline');
@@ -153,7 +153,7 @@ describe('advanced JSON cue sheet demo', () => {
       duration: { configurable: true, value: 24 },
     });
     fireEvent.loadedMetadata(video);
-    fireEvent.click(screen.getByRole('button', { name: 'Seek to LOCK' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Seek to LOCK / }));
     expect(video.currentTime).toBeCloseTo(168.25 / 24);
     expect(screen.getByLabelText('Offline MP4 frame').textContent).toBe('—');
     expect(screen.getByLabelText('Frame sync delta').textContent).toBe('WAIT');
@@ -201,7 +201,7 @@ describe('advanced JSON cue sheet demo', () => {
     render(<AdvancedCueSheetShowcase />);
     await ready();
     pause();
-    fireEvent.click(screen.getByRole('button', { name: 'Seek to LOCK' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Seek to LOCK / }));
     const edited = editorSheet();
     edited.items[0].items!.push(edited.items[0].items![0]);
     fireEvent.change(screen.getByLabelText('Editable source'), {

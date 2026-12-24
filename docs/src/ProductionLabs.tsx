@@ -5,4 +5,4 @@ export { MultiOutputLab } from './labs/MultiOutputLab';
 export { ReactLifecycleLab } from './labs/ReactLifecycleLab';
 export { SerializableShowLab } from './labs/SerializableShowLab';
 export { InspectionLab } from './labs/InspectionLab';
-export { GestureGallery, GestureProductionLabs, gestureBenchmarks } from './GestureLabs';
+export { GestureGallery, GestureProductionLabs } from './GestureLabs';

@@ -55,7 +55,7 @@ function EasingTracks() {
 }
 
 function MotionValueDemo() {
-  const value = useMotionValue<number>(0);
+  const value = useMotionValue(0);
   const current = useMotionValueState(value);
   const go = (target: number) => value.animate(target, { duration: 520, easing: 'dhaakon' });
   return (

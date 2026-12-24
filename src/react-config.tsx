@@ -1,13 +1,14 @@
 import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
-import type { TimeInput, EasingFunction, EasingName, FrameRateInput } from '@dhaakon/motion';
+import type { TimeInput, EasingInput, FrameRateInput, Direction } from '@dhaakon/motion';
 
 export interface MotionTransition {
   duration?: TimeInput;
   delay?: TimeInput;
   repeat?: number;
   repeatDelay?: TimeInput;
-  yoyo?: boolean;
-  easing?: EasingFunction | EasingName;
+  direction?: Direction;
+  /** A name, a `['cubicBezier', ...]`-style tuple, or a function. A function may be written inline: its identity is not a dependency. */
+  easing?: EasingInput;
   frameRate?: FrameRateInput;
 }
 export interface MotionConfigValue {
@@ -18,16 +19,16 @@ export interface MotionConfigValue {
 export const MotionContext = createContext<MotionConfigValue>({ reducedMotion: 'user' });
 export function MotionConfig({ children, ...value }: MotionConfigValue & { children: ReactNode }) {
   const parent = useContext(MotionContext);
-  return (
-    <MotionContext.Provider
-      value={useMemo(
-        () => ({ ...parent, ...value, transition: { ...parent.transition, ...value.transition } }),
-        [parent, value.transition, value.reducedMotion, value.frameRate],
-      )}
-    >
-      {children}
-    </MotionContext.Provider>
-  );
+  const { transition, reducedMotion, frameRate } = value;
+  const merged = useMemo(() => {
+    // Only what was actually passed overrides the surrounding config.
+    const own: MotionConfigValue = {};
+    if (transition !== undefined) own.transition = transition;
+    if (reducedMotion !== undefined) own.reducedMotion = reducedMotion;
+    if (frameRate !== undefined) own.frameRate = frameRate;
+    return { ...parent, ...own, transition: { ...parent.transition, ...transition } };
+  }, [parent, transition, reducedMotion, frameRate]);
+  return <MotionContext.Provider value={merged}>{children}</MotionContext.Provider>;
 }
 export function useReducedMotion() {
   const setting = useContext(MotionContext).reducedMotion;

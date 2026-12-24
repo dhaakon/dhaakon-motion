@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://motion.dhaakon.com/schemas/cue-sheet-2.schema.json",
+  "title": "@dhaakon/motion cue sheet, version 2",
+  "description": "A serializable timeline: items placed on a root timeline, with markers, cues and regions. Load with loadSheet(); validateSheet() additionally resolves times against frame rates and checks positions and easing names, which a JSON Schema cannot.",
+  "type": "object",
+  "required": ["$schema", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "const": "dhaakon-motion/cue-sheet/2" },
+    "name": { "$ref": "#/$defs/name" },
+    "frameRate": { "$ref": "#/$defs/frameRate" },
+    "repeat": { "$ref": "#/$defs/repeat" },
+    "repeatDelay": { "$ref": "#/$defs/time" },
+    "direction": { "$ref": "#/$defs/timelineDirection" },
+    "markers": { "type": "array", "items": { "$ref": "#/$defs/marker" } },
+    "cues": { "type": "array", "items": { "$ref": "#/$defs/cue" } },
+    "regions": { "type": "array", "items": { "$ref": "#/$defs/region" } },
+    "items": { "type": "array", "items": { "$ref": "#/$defs/item" } }
+  },
+  "$defs": {
+    "name": { "type": "string", "minLength": 1 },
+    "time": {
+      "description": "Milliseconds as a number, or a string: '1.5s', '500ms', '36f' (frames), or SMPTE timecode 'HH:MM:SS:FF' ('HH:MM:SS;FF' for drop-frame). Frame and timecode forms use the nearest frameRate.",
+      "oneOf": [{ "type": "number", "minimum": 0 }, { "type": "string", "minLength": 1 }]
+    },
+    "position": {
+      "description": "A time, a marker name, a marker name with an offset ('intro+=12f'), or an anchor: '<' (previous item's start) or '>' (its end), optionally with an offset.",
+      "oneOf": [{ "type": "number", "minimum": 0 }, { "type": "string", "minLength": 1 }]
+    },
+    "repeat": {
+      "description": "Extra laps after the first. JSON has no Infinity: an endless repeat is the string 'infinite'.",
+      "oneOf": [{ "type": "integer", "minimum": 0 }, { "const": "infinite" }]
+    },
+    "direction": { "enum": ["normal", "reverse", "alternate", "alternate-reverse"] },
+    "timelineDirection": { "enum": ["normal", "alternate"] },
+    "fill": {
+      "description": "What the item writes outside its own range: its start state before it begins, its end state after it ends.",
+      "enum": ["none", "forwards", "backwards", "both"]
+    },
+    "frameRate": {
+      "oneOf": [
+        { "type": "number", "exclusiveMinimum": 0 },
+        { "type": "string", "description": "A rate such as '24' or '29.97df'." },
+        {
+          "type": "object",
+          "required": ["num"],
+          "properties": {
+            "num": { "type": "number", "exclusiveMinimum": 0 },
+            "den": { "type": "number", "exclusiveMinimum": 0 },
+            "dropFrame": { "type": "boolean" },
+            "fps": { "type": "number" },
+            "label": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "easing": {
+      "description": "A built-in or registered easing name, or a tuple that builds one.",
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "array", "prefixItems": [{ "const": "cubicBezier" }, { "type": "number", "minimum": 0, "maximum": 1 }, { "type": "number" }, { "type": "number", "minimum": 0, "maximum": 1 }, { "type": "number" }], "minItems": 5, "maxItems": 5 },
+        { "type": "array", "prefixItems": [{ "const": "spring" }, { "type": "object", "properties": { "stiffness": { "type": "number", "exclusiveMinimum": 0 }, "damping": { "type": "number", "minimum": 0 }, "mass": { "type": "number", "exclusiveMinimum": 0 } }, "additionalProperties": false }], "minItems": 1, "maxItems": 2 },
+        { "type": "array", "prefixItems": [{ "const": "steps" }, { "type": "integer", "minimum": 1 }, { "enum": ["start", "end"] }], "minItems": 2, "maxItems": 3 }
+      ]
+    },
+    "value": {
+      "description": "A motion value: a number, string or boolean, or an array or object whose values are motion values.",
+      "oneOf": [
+        { "type": ["number", "string", "boolean"] },
+        { "type": "array", "items": { "$ref": "#/$defs/value" } },
+        { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" } }
+      ]
+    },
+    "marker": {
+      "type": "object",
+      "required": ["name", "at"],
+      "additionalProperties": false,
+      "properties": { "name": { "$ref": "#/$defs/name" }, "at": { "$ref": "#/$defs/position" }, "color": { "type": "string", "minLength": 1 }, "payload": {} }
+    },
+    "cue": {
+      "type": "object",
+      "required": ["name", "at"],
+      "additionalProperties": false,
+      "properties": { "name": { "$ref": "#/$defs/name" }, "at": { "$ref": "#/$defs/position" }, "payload": {}, "once": { "type": "boolean" } }
+    },
+    "region": {
+      "type": "object",
+      "required": ["name", "from", "to"],
+      "additionalProperties": false,
+      "properties": { "name": { "$ref": "#/$defs/name" }, "from": { "$ref": "#/$defs/position" }, "to": { "$ref": "#/$defs/position" }, "payload": {}, "once": { "type": "boolean" } }
+    },
+    "item": {
+      "type": "object",
+      "required": ["type"],
+      "properties": { "type": { "type": "string", "minLength": 1 } },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "tween" } } }, "then": { "$ref": "#/$defs/tween" } },
+        { "if": { "properties": { "type": { "const": "track" } } }, "then": { "$ref": "#/$defs/track" } },
+        { "if": { "properties": { "type": { "const": "timeline" } } }, "then": { "$ref": "#/$defs/timeline" } },
+        { "if": { "properties": { "type": { "const": "spring" } } }, "then": { "$ref": "#/$defs/spring" } },
+        { "if": { "properties": { "type": { "const": "inertia" } } }, "then": { "$ref": "#/$defs/inertia" } }
+      ],
+      "description": "Any other type is an extension item: it needs a createItem binding at load time and may carry any fields."
+    },
+    "tween": {
+      "type": "object",
+      "required": ["type", "from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tween" }, "name": { "$ref": "#/$defs/name" }, "at": { "$ref": "#/$defs/position" }, "target": { "$ref": "#/$defs/name" },
+        "from": { "$ref": "#/$defs/value" }, "to": { "$ref": "#/$defs/value" },
+        "duration": { "$ref": "#/$defs/time" }, "delay": { "$ref": "#/$defs/time" },
+        "repeat": { "$ref": "#/$defs/repeat" }, "repeatDelay": { "$ref": "#/$defs/time" }, "direction": { "$ref": "#/$defs/direction" },
+        "easing": { "$ref": "#/$defs/easing" }, "fill": { "$ref": "#/$defs/fill" }
+      }
+    },
+    "track": {
+      "type": "object",
+      "required": ["type", "keyframes"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "track" }, "name": { "$ref": "#/$defs/name" }, "at": { "$ref": "#/$defs/position" }, "target": { "$ref": "#/$defs/name" },
+        "delay": { "$ref": "#/$defs/time" }, "repeat": { "$ref": "#/$defs/repeat" }, "repeatDelay": { "$ref": "#/$defs/time" }, "direction": { "$ref": "#/$defs/direction" },
+        "easing": { "$ref": "#/$defs/easing" }, "fill": { "$ref": "#/$defs/fill" },
+        "keyframes": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "required": ["at", "value"], "additionalProperties": false,
+            "properties": { "at": { "$ref": "#/$defs/time" }, "value": { "$ref": "#/$defs/value" }, "easing": { "$ref": "#/$defs/easing" } }
+          }
+        }
+      }
+    },
+    "timeline": {
+      "type": "object",
+      "required": ["type", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "timeline" }, "name": { "$ref": "#/$defs/name" }, "at": { "$ref": "#/$defs/position" },
+        "frameRate": { "$ref": "#/$defs/frameRate" }, "repeat": { "$ref": "#/$defs/repeat" }, "repeatDelay": { "$ref": "#/$defs/time" },
+        "direction": { "$ref": "#/$defs/timelineDirection" }, "fill": { "$ref": "#/$defs/fill" },
+        "markers": { "type": "array", "items": { "$ref": "#/$defs/marker" } },
+        "cues": { "type": "array", "items": { "$ref": "#/$defs/cue" } },
+        "regions": { "type": "array", "items": { "$ref": "#/$defs/region" } },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/item" } }
+      }
+    },
+    "spring": {
+      "type": "object",
+      "required": ["type", "from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "spring" }, "name": { "$ref": "#/$defs/name" }, "at": { "$ref": "#/$defs/position" }, "target": { "$ref": "#/$defs/name" },
+        "from": { "$ref": "#/$defs/value" }, "to": { "$ref": "#/$defs/value" }, "velocity": { "$ref": "#/$defs/value" },
+        "stiffness": { "type": "number", "exclusiveMinimum": 0 }, "damping": { "type": "number", "minimum": 0 }, "mass": { "type": "number", "exclusiveMinimum": 0 },
+        "restDelta": { "type": "number", "exclusiveMinimum": 0 }, "restSpeed": { "type": "number", "exclusiveMinimum": 0 },
+        "bounce": { "type": "number" }, "duration": { "$ref": "#/$defs/time" }, "fill": { "$ref": "#/$defs/fill" }
+      }
+    },
+    "inertia": {
+      "type": "object",
+      "required": ["type", "from", "velocity"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "inertia" }, "name": { "$ref": "#/$defs/name" }, "at": { "$ref": "#/$defs/position" }, "target": { "$ref": "#/$defs/name" },
+        "from": { "type": "number" }, "velocity": { "type": "number" },
+        "power": { "type": "number", "minimum": 0 }, "timeConstant": { "type": "number", "exclusiveMinimum": 0 },
+        "min": { "type": "number" }, "max": { "type": "number" }, "restDelta": { "type": "number", "exclusiveMinimum": 0 },
+        "bounce": {
+          "description": "false stops dead at a bound; an object tunes the spring that settles on it.",
+          "oneOf": [
+            { "const": false },
+            { "type": "object", "additionalProperties": false, "properties": { "stiffness": { "type": "number", "exclusiveMinimum": 0 }, "damping": { "type": "number", "minimum": 0 }, "mass": { "type": "number", "exclusiveMinimum": 0 }, "restDelta": { "type": "number", "exclusiveMinimum": 0 }, "restSpeed": { "type": "number", "exclusiveMinimum": 0 } } }
+          ]
+        },
+        "fill": { "$ref": "#/$defs/fill" }
+      }
+    }
+  }
+}

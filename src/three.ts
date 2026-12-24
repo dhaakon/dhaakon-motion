@@ -51,12 +51,23 @@ export function objectTrack(
 
 export type UniformValue = number | string | number[];
 type UniformHost = { uniforms: Record<string, { value: unknown }> };
-function applyUniformValue(uniforms: Record<string, { value: unknown }>, key: string, value: UniformValue) {
+function applyUniformValue(
+  uniforms: Record<string, { value: unknown }>,
+  key: string,
+  value: UniformValue,
+) {
   const uniform = uniforms[key];
   if (!uniform) return;
-  const current = uniform.value as { setStyle?: (style: string) => void; fromArray?: (a: number[]) => void } | undefined;
-  if (typeof value === 'string' && current?.setStyle) { current.setStyle(value); return; }
-  if (Array.isArray(value) && current?.fromArray) { current.fromArray(value); return; }
+  const current = uniform.value as
+    { setStyle?: (style: string) => void; fromArray?: (a: number[]) => void } | undefined;
+  if (typeof value === 'string' && current?.setStyle) {
+    current.setStyle(value);
+    return;
+  }
+  if (Array.isArray(value) && current?.fromArray) {
+    current.fromArray(value);
+    return;
+  }
   uniform.value = value;
 }
 /** A `Track` that writes named shader uniforms — a color string calls `.setStyle()` on the uniform's current value, an array calls `.fromArray()`, anything else is assigned directly. */
@@ -68,11 +79,16 @@ export function uniformTrack(
   return new Track<Record<string, UniformValue>>({
     ...options,
     keyframes,
-    apply: (value) => { for (const [key, v] of Object.entries(value)) applyUniformValue(material.uniforms, key, v); },
+    apply: (value) => {
+      for (const [key, v] of Object.entries(value)) applyUniformValue(material.uniforms, key, v);
+    },
   });
 }
 
-type CameraLike = Pick<THREE.PerspectiveCamera, 'position' | 'updateProjectionMatrix' | 'rotateZ'> & { fov: number; lookAt(x: number, y: number, z: number): void };
+type CameraLike = Pick<
+  THREE.PerspectiveCamera,
+  'position' | 'updateProjectionMatrix' | 'rotateZ'
+> & { fov: number; lookAt(x: number, y: number, z: number): void };
 export interface CameraKeyframeValue {
   [key: string]: MotionValueShape | undefined;
   position?: [number, number, number];
@@ -92,8 +108,14 @@ export function cameraTrack(
     keyframes,
     apply: (value) => {
       if (value.position) camera.position.set(...value.position);
-      if (value.fov != null) { camera.fov = value.fov; camera.updateProjectionMatrix(); }
-      if (value.target) { camera.lookAt(...value.target); previousRoll = 0; }
+      if (value.fov != null) {
+        camera.fov = value.fov;
+        camera.updateProjectionMatrix();
+      }
+      if (value.target) {
+        camera.lookAt(...value.target);
+        previousRoll = 0;
+      }
       if (value.roll != null) {
         camera.rotateZ(value.roll - previousRoll);
         previousRoll = value.roll;
@@ -103,10 +125,21 @@ export function cameraTrack(
 }
 
 /** A helper for `renderFrames`: captures the renderer's canvas as a `Blob` after each tick. */
-export function frameCapture(renderer: { domElement: { toBlob?(callback: (blob: Blob | null) => void, type?: string, quality?: number): void } }) {
-  return (): Promise<Blob> => new Promise((resolve, reject) => {
-    const canvas = renderer.domElement;
-    if (!canvas.toBlob) { reject(new Error("frameCapture: the renderer's canvas has no toBlob().")); return; }
-    canvas.toBlob((blob) => { if (blob) resolve(blob); else reject(new Error('frameCapture: toBlob() returned null.')); });
-  });
+export function frameCapture(renderer: {
+  domElement: {
+    toBlob?(callback: (blob: Blob | null) => void, type?: string, quality?: number): void;
+  };
+}) {
+  return (): Promise<Blob> =>
+    new Promise((resolve, reject) => {
+      const canvas = renderer.domElement;
+      if (!canvas.toBlob) {
+        reject(new Error("frameCapture: the renderer's canvas has no toBlob()."));
+        return;
+      }
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('frameCapture: toBlob() returned null.'));
+      });
+    });
 }

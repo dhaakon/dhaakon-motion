@@ -146,11 +146,14 @@ describe('RW-05: scalar inertia retargeting', () => {
     expect(item.value).toBeCloseTo(10, 10);
   });
 
-  test('unmodified exponential trajectories and cutoff duration stay unchanged', () => {
+  test('an unmodified trajectory is exponential until the settling tail takes over', () => {
     const item = new InertiaItem({ from: 20, velocity: 1, power: 1, timeConstant: 100 });
-    expect(item.totalDuration).toBeCloseTo(100 * Math.log(100), 8);
+    const tailStart = 100 * Math.log(100);
+    expect(item.totalDuration).toBeCloseTo(tailStart + 200, 8);
     expect(item.sampleAt(100)).toBeCloseTo(20 + 100 * (1 - Math.exp(-1)), 8);
     expect(item.velocity).toBeCloseTo(Math.exp(-1), 8);
+    expect(item.sampleAt(tailStart - 1e-6)).toBeCloseTo(119, 6);
+    expect(item.sampleAt(tailStart + 1e-6)).toBeCloseTo(119, 6);
     expect(item.sampleAt(item.totalDuration)).toBe(120);
   });
 
@@ -185,10 +188,10 @@ describe('RW-05: scalar inertia retargeting', () => {
     expect(() => new InertiaItem({ from: 0, modifyTarget: () => NaN })).toThrow(/finite/i);
   });
 
-  test('nonnumeric inertia keeps its existing stationary compatibility behavior', () => {
-    const value = { x: 1 };
-    const item = new InertiaItem({ from: value, velocity: { x: 2 } });
-    expect(item.sampleAt(100)).toBe(value);
+  test('nonnumeric inertia is rejected at construction: decay is one-dimensional', () => {
+    // 1.0 contract (src/physics.ts): a vector has no single projected target to settle on.
+    expect(() => new InertiaItem({ from: { x: 1 } as never, velocity: { x: 2 } as never })).toThrow(TypeError);
+    expect(() => new InertiaItem({ from: { x: 1 } as never })).toThrow(/single number/);
   });
 });
 

@@ -35,7 +35,7 @@ function MultiOutputLab() {
           duration: '72f',
           repeat: Infinity,
           repeatDelay: '6f',
-          yoyo: true,
+          direction: 'alternate',
           easing: 'dhaakon',
           onUpdate: (v) => value.set(v),
         }),

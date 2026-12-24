@@ -4,8 +4,9 @@ export default function GestureLabsPage() {
     <>
       <GestureProductionLabs />
       <p className="route-note">
-        Benchmarks are environment-specific. Reproduce the synthetic velocity benchmark with{' '}
-        <code>node docs/scripts/gesture-bench.mjs</code>; it is not a browser rendering score.
+        No benchmark figures are published here: they are environment-specific. Run the synthetic
+        velocity-estimator benchmark yourself with <code>npm run bench:gestures</code> (it builds
+        the package first); it measures numerical accuracy, not browser rendering.
       </p>
     </>
   );

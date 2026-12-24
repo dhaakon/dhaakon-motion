@@ -6,6 +6,11 @@
 use motion_core::NumericPlan;
 use motion_ir::Error;
 
+/// Version of the exported function set and its calling contract. Version 2: binary
+/// creation only (`create`), separate ABI/IR/binary versions, the easing-table
+/// handshake, and no `wasm_memory` export.
+pub const ABI_VERSION: u32 = 2;
+
 const MAX_LIVE_PLANS: usize = 256;
 const MAX_RETAINED_KEYS: usize = 8_000_000;
 const MAX_RETAINED_OUTPUT: usize = 2_000_000;
@@ -108,6 +113,8 @@ mod abi {
     use wasm_bindgen::prelude::*;
 
     thread_local! { static ARENA: RefCell<Arena> = RefCell::new(Arena::default()); }
+    /// Errors cross the boundary as `CODE: message` strings; the TypeScript wrapper
+    /// turns them into `MotionWasmError` objects with a `.code`.
     fn js_error(error: Error) -> JsValue {
         JsValue::from_str(&error.to_string())
     }
@@ -121,22 +128,26 @@ mod abi {
     }
 
     #[wasm_bindgen]
-    pub fn version() -> u32 {
+    pub fn abi_version() -> u32 {
+        ABI_VERSION
+    }
+    #[wasm_bindgen]
+    pub fn ir_version() -> u32 {
         motion_ir::VERSION
     }
-    /// The WebAssembly.Memory for this module instance, usable by web and Node glue.
     #[wasm_bindgen]
-    pub fn wasm_memory() -> JsValue {
-        wasm_bindgen::memory()
+    pub fn binary_version() -> u32 {
+        motion_ir::BINARY_VERSION
     }
+    /// `name:argCount` pairs in binary-code order. The host compares this with its own
+    /// table before creating any plan, so the two definitions cannot drift unnoticed.
     #[wasm_bindgen]
-    pub fn create(plan_json: &str) -> Result<u32, JsValue> {
-        let plan = NumericPlan::from_json(plan_json).map_err(js_error)?;
-        with_arena(|arena| arena.insert(plan))
+    pub fn easing_kinds() -> String {
+        motion_ir::easing_table()
     }
-    /// Additive binary-v1 creation. Uses the same validation, arena and sampling ABI.
+    /// Validate, copy and compile a DHM2 descriptor; sample time zero; return a handle.
     #[wasm_bindgen]
-    pub fn create_binary(bytes: &[u8]) -> Result<u32, JsValue> {
+    pub fn create(bytes: &[u8]) -> Result<u32, JsValue> {
         let plan = NumericPlan::from_bytes(bytes).map_err(js_error)?;
         with_arena(|arena| arena.insert(plan))
     }
@@ -163,8 +174,14 @@ mod abi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use motion_ir::{Plan, VERSION};
+
     fn empty() -> NumericPlan {
-        NumericPlan::from_json(r#"{"version":1,"tracks":[]}"#).unwrap()
+        NumericPlan::compile(Plan {
+            version: VERSION,
+            tracks: vec![],
+        })
+        .unwrap()
     }
 
     #[test]

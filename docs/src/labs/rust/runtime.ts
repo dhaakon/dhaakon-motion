@@ -1,20 +1,10 @@
-import { createWasmRuntime, type WasmRuntime } from '@dhaakon/motion/compiled';
+import { loadWasmRuntime, type WasmRuntime } from '@dhaakon/motion/compiled';
 
-// Cache module initialization, not a disposable runtime. Each page visit owns its handles.
-let initialization: Promise<typeof import('../../../../wasm/web/motion_wasm.js')> | undefined;
-
-export async function loadExperimentalRuntime(): Promise<WasmRuntime> {
-  initialization ??= (async () => {
-    const [bindings, asset] = await Promise.all([
-      import('../../../../wasm/web/motion_wasm.js'),
-      import('../../../../wasm/web/motion_wasm_bg.wasm?url'),
-    ]);
-    await bindings.default({ module_or_path: asset.default });
-    return bindings;
-  })().catch((error: unknown) => {
-    initialization = undefined;
-    throw error;
-  });
-  const bindings = await initialization;
-  return createWasmRuntime(bindings, bindings.wasm_memory());
+/**
+ * Every page visit owns a disposable runtime and the plans it creates. The kernel
+ * instance behind it is created once per page by the package's loader, which also
+ * resolves and fetches the hashed binary: nothing is fetched until this is called.
+ */
+export function loadExperimentalRuntime(): Promise<WasmRuntime> {
+  return loadWasmRuntime();
 }

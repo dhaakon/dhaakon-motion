@@ -40,7 +40,7 @@ function TimecodeConformLab() {
           duration: '00:00:00;18',
           repeat: 1,
           repeatDelay: '6f',
-          yoyo: true,
+          direction: 'alternate',
           onUpdate: ({ y, opacity }) => {
             if (lowerRef.current) {
               lowerRef.current.style.transform = `translateY(${y}px)`;
@@ -168,7 +168,7 @@ export const exampleCode = `const master = new Timeline({ name: 'show', frameRat
   .marker('PROGRAM', '00:00:01;00')
   .add(new Tween({
     delay: '6f', duration: '00:00:00;24',
-    repeat: 1, repeatDelay: '6f', yoyo: true
+    repeat: 1, repeatDelay: '6f', direction: 'alternate'
   }), 0)
   .cue('TAKE', '00:00:01;00', takeCamera);
 

@@ -33,7 +33,7 @@ export function ScoreLab({ runtime }: { runtime: WasmRuntime | null }) {
     setReverse(false);
     setError('');
     try {
-      player = createCompiledPlayer(plan, { backend: selected, runtime: runtime ?? undefined });
+      player = createCompiledPlayer(plan, { engine: selected, runtime: runtime ?? undefined });
       const timeline = new Timeline({ frameRate: SCORE_FPS });
       // A single compiled group remains an ordinary item on the existing transport.
       let samplingStart = 0;
@@ -116,14 +116,14 @@ export function ScoreLab({ runtime }: { runtime: WasmRuntime | null }) {
         </button>
         <button
           data-testid="rust-score-previous"
-          aria-label="Previous score frame"
+          aria-label="Back 1f in the score"
           onClick={() => seek(frame - 1)}
         >
           ← 1f
         </button>
         <button
           data-testid="rust-score-next"
-          aria-label="Next score frame"
+          aria-label="Forward 1f in the score"
           onClick={() => seek(frame + 1)}
         >
           1f →

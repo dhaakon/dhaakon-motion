@@ -588,17 +588,19 @@ export function AdvancedCueSheetShowcase() {
           </label>
         </div>
         <div className="cue-marker-buttons" role="group" aria-label="Cue sheet markers">
-          {markers.map((marker) => (
-            <button
-              type="button"
-              key={marker.name}
-              aria-label={`Seek to ${marker.name}`}
-              onClick={() => seek(Math.round((marker.time / 1000) * 24))}
-            >
-              {marker.name}
-              <small>{Math.round((marker.time / 1000) * 24)}f</small>
-            </button>
-          ))}
+          {markers.map((marker) => {
+            const frame = Math.round((marker.time / 1000) * 24);
+            return (
+              <button
+                type="button"
+                key={marker.name}
+                aria-label={`Seek to ${marker.name} ${frame}f`}
+                onClick={() => seek(frame)}
+              >
+                {marker.name} <small>{frame}f</small>
+              </button>
+            );
+          })}
         </div>
         <div className="cue-breakdown-head">
           <div>
@@ -635,10 +637,9 @@ export function AdvancedCueSheetShowcase() {
                     <button
                       type="button"
                       onClick={() => setSelected(layer.target)}
-                      aria-label={`Inspect ${layer.target}`}
+                      aria-label={`Inspect ${layer.target} ${layer.effect}`}
                     >
-                      <b>{layer.label}</b>
-                      <small>{layer.effect}</small>
+                      <b>{layer.label}</b> <small>{layer.effect}</small>
                     </button>
                     <button
                       type="button"

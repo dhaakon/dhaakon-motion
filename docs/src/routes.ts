@@ -13,6 +13,17 @@ export const routes = [
     component: lazy(() => import('./pages/OverviewPage')),
   },
   {
+    path: '/release',
+    title: 'One point zero.',
+    label: 'What changed in 1.0',
+    group: 'Start',
+    description:
+      'Fourteen live exhibits: each defect the 0.8 audit reproduced, beside the behaviour that replaces it, then a tour of every capability.',
+    source: 'CHANGELOG.md',
+    test: 'tests/core/contract.test.ts',
+    component: lazy(() => import('./pages/ReleasePage')),
+  },
+  {
     path: '/rust/experimental',
     title: 'Motion, closer to the metal.',
     label: 'Rust / Wasm lab',
@@ -193,13 +204,13 @@ export const routes = [
   },
   {
     path: '/api',
-    title: 'Small surface. Deep control.',
-    label: 'API & architecture',
+    title: 'Every export, from the source.',
+    label: 'API reference',
     group: 'Reference',
     description:
-      'Eight entry points with explicit boundaries between timing, UI, renderers, and diagnostics.',
-    source: 'src/index.ts',
-    test: 'tests/dist',
+      'Every export of every entry point, with signatures, generated from the source at build time.',
+    source: 'docs/scripts/api-reference.mjs',
+    test: 'tests/core/docs-routes.test.ts',
     component: lazy(() => import('./pages/ApiPage')),
   },
 ] as const;

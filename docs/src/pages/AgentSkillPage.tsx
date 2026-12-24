@@ -35,8 +35,11 @@ export default function AgentSkillPage() {
     <>
       <p className="route-note">
         A version-controlled agent skill for Claude Code and Codex that teaches an agent how the two
-        kits fit together. Its canonical source lives at <code>skills/dhaakon-ui-motion/</code>; the
-        skill never grants permission to publish, deploy, push, or upgrade a consumer.
+        kits fit together. It describes <code>@dhaakon/motion</code> 1.x and{' '}
+        <code>@dhaakon/ui</code> 0.5.x, and tells the agent to check what the consumer actually has
+        installed. Its canonical source lives at <code>skills/dhaakon-ui-motion/</code> in the
+        repository (it is not part of the npm package); the skill never grants permission to
+        publish, deploy, push, or upgrade a consumer.
       </p>
       <div className="api-entry-list agent-skill-cards">
         <article>

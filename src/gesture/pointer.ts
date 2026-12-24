@@ -1,11 +1,39 @@
+import type { TouchAction } from './element-style';
+import { openSession } from './session';
+
+export type { TouchAction };
 export type PointerType = 'mouse' | 'touch' | 'pen';
-export interface PointerSample { id: number; type: PointerType; x: number; y: number; t: number; pressure: number; buttons: number; isPrimary: boolean; predicted?: boolean; native?: PointerEvent }
+export interface PointerSample {
+  id: number;
+  type: PointerType;
+  x: number;
+  y: number;
+  t: number;
+  pressure: number;
+  buttons: number;
+  isPrimary: boolean;
+  predicted?: boolean;
+  native?: PointerEvent;
+}
 export interface SessionOptions {
   element: Element;
   /** Attach the element's own pointerdown listener. Disable for handle-only controls. */
   listen?: boolean;
+  /**
+   * Take the pointer for the element (`setPointerCapture`), so that its events keep coming over an
+   * iframe and nothing else reacts to them. Default `true`. A session made with
+   * `createPointerSession` takes it on the press, and with it the click that follows, which then
+   * never reaches a button inside the element. An arena or a binding waits until a gesture has been
+   * recognized.
+   */
   capture?: boolean;
-  touchAction?: 'auto' | 'none' | 'pan-x' | 'pan-y' | 'manipulation' | 'inherit';
+  /**
+   * The `touch-action` the element gets while the session exists. Default `'none'`: every touch is
+   * the session's. `'inherit'` leaves the element's own value alone. Sessions that share an element
+   * give it the most restrictive of their values, and it gets its own value back when the last of
+   * them is disposed.
+   */
+  touchAction?: TouchAction | 'inherit';
   passive?: boolean;
   predict?: boolean;
   coalesce?: boolean;
@@ -22,94 +50,20 @@ export interface PointerSession {
   start(event: PointerEvent): void;
 }
 
-function normalize(event: PointerEvent, predicted = false): PointerSample {
-  const type = event.pointerType === 'touch' || event.pointerType === 'pen' ? event.pointerType : 'mouse';
-  return { id: event.pointerId, type, x: event.clientX, y: event.clientY, t: event.timeStamp, pressure: event.pressure ?? 0, buttons: event.buttons, isPrimary: event.isPrimary, predicted, native: event };
-}
-
+/**
+ * Follow the pointers that go down on an element, from press to release, wherever they move in
+ * between. This is the lowest layer: it decides nothing about what a press means. The recognizers
+ * and the bindings are built on the same session, but take the pointer only once a gesture is
+ * recognized, so that what is inside the element can still be clicked.
+ */
 export function createPointerSession(options: SessionOptions): PointerSession {
-  const element = options.element;
-  const pointers = new Map<number, PointerSample[]>();
-  const capture = options.capture ?? true; const coalesce = options.coalesce ?? true; const predict = options.predict ?? true;
-  const styled = element as HTMLElement; const previousTouchAction = styled.style?.touchAction; const previousSelect = styled.style?.webkitUserSelect;
-  if (styled.style && options.touchAction !== 'inherit') styled.style.touchAction = options.touchAction ?? 'none';
-  let listenerTarget: EventTarget | null = null; let scrollPrevented = false; let disposed = false;
-  const listenerOptions: AddEventListenerOptions = { passive: options.passive ?? true };
-  const touchBlocker = (event: Event) => event.preventDefault();
-  const preventScroll = (active: boolean) => {
-    if (active === scrollPrevented) return; scrollPrevented = active;
-    if (active) { document.addEventListener('touchmove', touchBlocker, { passive: false }); if (styled.style) styled.style.webkitUserSelect = 'none'; }
-    else { document.removeEventListener('touchmove', touchBlocker); if (styled.style) styled.style.webkitUserSelect = previousSelect ?? ''; }
-  };
-  const push = (event: PointerEvent, predicted = false) => {
-    const sample = normalize(event, predicted);
-    if (!predicted) {
-      const history = pointers.get(sample.id) ?? []; history.push(sample);
-      if (history.length > 32) history.splice(0, history.length - 32); pointers.set(sample.id, history);
-    }
-    options.onSample(sample, pointers); return sample;
-  };
-  const attach = (external = false) => {
-    // An externally-started pointer continues to dispatch through its original
-    // target when pointer capture isn't available (or is emulated in tests).
-    // Listen at the document in that case so a separate handle remains usable.
-    if (listenerTarget) return; listenerTarget = external || !capture ? document : element;
-    listenerTarget.addEventListener('pointermove', onMove as EventListener, listenerOptions);
-    listenerTarget.addEventListener('pointerup', onUp as EventListener, listenerOptions);
-    listenerTarget.addEventListener('pointercancel', onCancel as EventListener, listenerOptions);
-    element.addEventListener('lostpointercapture', onLost as EventListener, listenerOptions);
-    globalThis.addEventListener?.('blur', onBlur);
-    document.addEventListener?.('visibilitychange', onVisibility);
-  };
-  const detach = () => {
-    if (!listenerTarget) return;
-    listenerTarget.removeEventListener('pointermove', onMove as EventListener, listenerOptions);
-    listenerTarget.removeEventListener('pointerup', onUp as EventListener, listenerOptions);
-    listenerTarget.removeEventListener('pointercancel', onCancel as EventListener, listenerOptions);
-    element.removeEventListener('lostpointercapture', onLost as EventListener, listenerOptions);
-    globalThis.removeEventListener?.('blur', onBlur);
-    document.removeEventListener?.('visibilitychange', onVisibility);
-    listenerTarget = null;
-  };
-  const finish = (event: PointerEvent, cancelled: boolean) => {
-    if (!pointers.has(event.pointerId)) return;
-    const sample = push(event); options.onEnd(sample, cancelled); pointers.delete(event.pointerId);
-    if (capture && element.hasPointerCapture?.(event.pointerId)) { try { element.releasePointerCapture(event.pointerId); } catch {} }
-    if (!pointers.size) { detach(); preventScroll(false); }
-  };
-  function begin(event: PointerEvent, external = false) {
-    if (disposed || pointers.has(event.pointerId) || (!options.secondaryButtons && event.pointerType === 'mouse' && event.button !== 0)) return;
-    attach(external); push(event);
-    if (capture) { try { element.setPointerCapture?.(event.pointerId); } catch {} }
-  }
-  function onDown(event: PointerEvent) { begin(event); }
-  function onMove(event: PointerEvent) {
-    if (!pointers.has(event.pointerId)) return;
-    const actual = coalesce && event.getCoalescedEvents ? event.getCoalescedEvents() : [];
-    if (actual.length) actual.forEach((sample) => push(sample)); else push(event);
-    if (predict && event.getPredictedEvents) event.getPredictedEvents().forEach((sample) => push(sample, true));
-  }
-  function onUp(event: PointerEvent) { finish(event, false); }
-  function onCancel(event: PointerEvent) { finish(event, true); }
-  function onLost(event: PointerEvent) { finish(event, true); }
-  function cancelAll() {
-    for (const [id, history] of [...pointers]) {
-      const last = history.at(-1)!; options.onEnd(last, true); pointers.delete(id);
-    }
-    detach(); preventScroll(false);
-  }
-  function onBlur() { cancelAll(); }
-  function onVisibility() { if (document.visibilityState === 'hidden') cancelAll(); }
-  if (options.listen !== false) element.addEventListener('pointerdown', onDown as EventListener, listenerOptions);
-  return {
-    pointers,
-    preventScroll,
-    start(event) { begin(event, true); },
-    dispose() {
-      if (disposed) return; disposed = true; cancelAll();
-      if (options.listen !== false) element.removeEventListener('pointerdown', onDown as EventListener, listenerOptions);
-      if (styled.style && options.touchAction !== 'inherit') styled.style.touchAction = previousTouchAction ?? '';
-      if (styled.style) styled.style.webkitUserSelect = previousSelect ?? '';
+  const { dispose, pointers, preventScroll, start, capture } = openSession({
+    ...options,
+    onSample(sample, pointers) {
+      options.onSample(sample, pointers);
+      // The first sample of a pointer is its press.
+      if (!sample.predicted && pointers.get(sample.id)?.length === 1) capture(sample.id);
     },
-  };
+  });
+  return { dispose, pointers, preventScroll, start };
 }

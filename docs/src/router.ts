@@ -14,11 +14,13 @@ export const legacyRoutes: Record<string, string> = {
   'json-svg-cue-sheet': '/svg-cue-sheet',
 };
 
-export function resolveLocation(pathname: string, hash = '') {
+export function resolveLocation(pathname: string, hash = ''): string {
   const path = pathname.replace(/\/+$/, '') || '/';
   if (path !== '/') return path;
   try {
-    return legacyRoutes[decodeURIComponent(hash.slice(1))] ?? path;
+    const bookmark = decodeURIComponent(hash.slice(1));
+    // Own keys only: `#constructor` or `#__proto__` must not resolve to something inherited.
+    return Object.hasOwn(legacyRoutes, bookmark) ? legacyRoutes[bookmark] : path;
   } catch {
     return path;
   }

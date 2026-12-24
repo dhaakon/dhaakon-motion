@@ -1,14 +1,24 @@
 /* tslint:disable */
 /* eslint-disable */
 
-export function create(plan_json: string): number;
+export function abi_version(): number;
+
+export function binary_version(): number;
 
 /**
- * Additive binary-v1 creation. Uses the same validation, arena and sampling ABI.
+ * Validate, copy and compile a DHM2 descriptor; sample time zero; return a handle.
  */
-export function create_binary(bytes: Uint8Array): number;
+export function create(bytes: Uint8Array): number;
+
+/**
+ * `name:argCount` pairs in binary-code order. The host compares this with its own
+ * table before creating any plan, so the two definitions cannot drift unnoticed.
+ */
+export function easing_kinds(): string;
 
 export function free(handle: number): void;
+
+export function ir_version(): number;
 
 export function sample(handle: number, milliseconds: number): void;
 
@@ -22,29 +32,23 @@ export function values_len(handle: number): number;
  */
 export function values_ptr(handle: number): number;
 
-export function version(): number;
-
-/**
- * The WebAssembly.Memory for this module instance, usable by web and Node glue.
- */
-export function wasm_memory(): any;
-
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly abi_version: () => number;
     readonly create: (a: number, b: number) => [number, number, number];
-    readonly create_binary: (a: number, b: number) => [number, number, number];
+    readonly easing_kinds: () => [number, number];
     readonly free: (a: number) => [number, number];
     readonly sample: (a: number, b: number) => [number, number];
     readonly values_len: (a: number) => [number, number, number];
     readonly values_ptr: (a: number) => [number, number, number];
-    readonly version: () => number;
-    readonly wasm_memory: () => any;
+    readonly binary_version: () => number;
+    readonly ir_version: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
-    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __externref_table_dealloc: (a: number) => void;
+    readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

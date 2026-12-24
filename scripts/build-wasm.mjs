@@ -1,45 +1,46 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
-import { bindgen, bindgenVersion, cargo, root, run, rustEnv, rustVersion } from './setup-rust.mjs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { bindgen, bindgenVersion, cargo, root } from './setup-rust.mjs';
+import {
+  artifactFiles, buildEnv, embeddedHostPaths, hashArtifacts, hashSources, manifestFormat, manifestPath,
+  moduleVersions, recipe, rustcVersion, toolchain, wasmTarget,
+} from './wasm-manifest.mjs';
 
-if (!existsSync(cargo) || !existsSync(bindgen)) {
-  throw new Error('Missing project-local Rust tools. Run node scripts/setup-rust.mjs first.');
-}
-const actual = execFileSync(bindgen, ['--version'], { encoding: 'utf8' }).trim();
-if (actual !== `wasm-bindgen ${bindgenVersion}`) throw new Error(`Expected wasm-bindgen ${bindgenVersion}; got ${actual}.`);
-run(cargo, ['build', '--locked', '--release', '--target', 'wasm32-unknown-unknown', '-p', 'motion-wasm']);
-const input = join(root, 'target/wasm32-unknown-unknown/release/motion_wasm.wasm');
-for (const [folder, target] of [['web', 'web'], ['node', 'nodejs']]) {
-  const destination = join(root, 'wasm', folder);
-  mkdirSync(destination, { recursive: true });
-  run(bindgen, [input, '--target', target, '--out-dir', destination, '--out-name', 'motion_wasm']);
-  if (folder === 'node') writeFileSync(join(destination, 'package.json'), '{"type":"commonjs","private":true}\n');
+/** Build one binary and its ESM glue into `outDir`. Used here and by `verify-wasm.mjs --rebuild`. */
+export function buildInto(outDir, { base = root, cargoHome, targetDir } = {}) {
+  if (!existsSync(cargo) || !existsSync(bindgen)) {
+    throw new Error('Missing project-local Rust tools. Run node scripts/setup-rust.mjs first.');
+  }
+  const actual = execFileSync(bindgen, ['--version'], { encoding: 'utf8' }).trim();
+  if (actual !== `wasm-bindgen ${bindgenVersion}`) throw new Error(`Expected wasm-bindgen ${bindgenVersion}; got ${actual}.`);
+  const env = buildEnv(base, cargoHome, targetDir ? { CARGO_TARGET_DIR: targetDir } : {});
+  execFileSync(cargo, recipe.cargo, { cwd: base, env, stdio: 'inherit' });
+  const input = join(targetDir ?? join(base, 'target'), wasmTarget, 'release/motion_wasm.wasm');
+  mkdirSync(outDir, { recursive: true });
+  execFileSync(bindgen, recipe.bindgen.map((arg) => arg.replace('<INPUT>', input).replace('<OUT>', outDir)), { cwd: base, env, stdio: 'inherit' });
 }
 
-function filesIn(directory) {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(directory, entry.name);
-    return entry.isDirectory() ? filesIn(path) : [path];
-  });
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const out = join(root, 'wasm');
+  // One binary and one loader set: remove the old per-target folders and any stale generated file.
+  for (const stale of ['web', 'node']) rmSync(join(out, stale), { recursive: true, force: true });
+  for (const file of artifactFiles) rmSync(join(root, file), { force: true });
+  buildInto(out);
+  const leaked = embeddedHostPaths(readFileSync(join(out, 'motion_wasm_bg.wasm')));
+  if (leaked.length) throw new Error(`Built binary embeds build-machine paths (${leaked.join(', ')}); the path remapping did not apply.`);
+  const { abiVersion, irVersion, binaryVersion } = await moduleVersions(out);
+  const manifest = {
+    format: manifestFormat,
+    abiVersion, irVersion, binaryVersion,
+    ...toolchain,
+    rustc: rustcVersion(),
+    recipe,
+    ...hashSources(),
+    artifacts: hashArtifacts(),
+    scope: 'Numeric kernel only; not scene, renderer, TypeScript compiler or pixel provenance.',
+  };
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  console.log(`Wrote ${artifactFiles.length} artifacts and wasm/manifest.json (source ${manifest.sourceSha256.slice(0, 12)}…).`);
 }
-const sources = [
-  'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml',
-  'scripts/build-wasm.mjs', 'scripts/setup-rust.mjs',
-  ...filesIn(join(root, 'crates')).filter((path) => path.endsWith('.rs') || path.endsWith('/Cargo.toml')).map((path) => relative(root, path)),
-].sort();
-const sourceHash = createHash('sha256');
-for (const path of sources) sourceHash.update(path).update('\0').update(readFileSync(join(root, path))).update('\0');
-const artifacts = Object.fromEntries(['web', 'node'].flatMap((folder) => filesIn(join(root, 'wasm', folder))).sort().map((path) => {
-  const data = readFileSync(path);
-  return [relative(root, path), { bytes: data.byteLength, sha256: createHash('sha256').update(data).digest('hex') }];
-}));
-const manifest = {
-  format: 'dhaakon-motion/numeric-wasm-artifacts/1', abiVersion: 1, irVersion: 1, binaryVersion: 1,
-  rustToolchain: rustVersion, wasmBindgen: bindgenVersion, target: 'wasm32-unknown-unknown',
-  rustc: execFileSync(join(dirname(cargo), 'rustc'), ['--version', '--verbose'], { env: rustEnv, encoding: 'utf8' }).trim(),
-  sourceSha256: sourceHash.digest('hex'), sources, artifacts,
-  scope: 'Numeric kernel only; not scene, renderer, TypeScript compiler or pixel provenance.',
-};
-writeFileSync(join(root, 'wasm/manifest.json'), JSON.stringify(manifest, null, 2) + '\n');

@@ -7,59 +7,67 @@ import {
 } from '@dhaakon/motion';
 import { Transport, useTransport } from '@dhaakon/motion/react';
 import { createTestScheduler } from '@dhaakon/motion/testing';
+import { compileTracks, createCompiledPlayer, type CompiledPlayer, type WasmRuntime } from '@dhaakon/motion/compiled';
 import {
-  compileTracks, createCompiledPlayer, createJsEvaluator,
-  type CompiledPlayer, type NumericEvaluator, type WasmRuntime,
-} from '@dhaakon/motion/compiled';
+  NUMERIC_BINARY_VERSION, NUMERIC_IR_VERSION, WASM_ABI_VERSION, createWasmRuntime, easingTable, type WasmKernel,
+} from '../../src/backends/internal';
 
 /**
- * Test-only runtime injection for ownership accounting, not a Wasm implementation.
- * Evaluators retain their truthful JS backend label; real Wasm/ABI parity is tested
- * separately. Creating this factory performs no runtime or evaluator acquisition.
+ * Test-only kernel double for ownership accounting, not a Wasm implementation: it counts
+ * the plans the real wrapper creates and frees, and answers the one linear 0→100 track
+ * these tests use. Real kernel parity is tested in tests/core/rust-wasm.test.ts.
+ * Creating this factory performs no runtime or plan acquisition.
  */
 function countedRuntimeFactory() {
-  const activeEvaluators = new Set<NumericEvaluator>();
+  const activeEvaluators = new Set<string>();
   const activeRuntimes = new Set<WasmRuntime>();
   const evaluatorCountsAtRuntimeDisposal: number[] = [];
   let evaluatorCreates = 0;
   let evaluatorDisposals = 0;
   let runtimeDisposals = 0;
-  const createRuntime = vi.fn((): WasmRuntime => {
-    const owned = new Set<NumericEvaluator>();
-    let disposed = false;
-    const runtime: WasmRuntime = {
-      backend: 'wasm', // Interface-only mock: its numeric work is actually JS.
-      abiVersion: 1,
-      createEvaluator(plan) {
-        if (disposed) throw new Error('Mock runtime is disposed');
-        const evaluator = createJsEvaluator(plan);
-        const tracked: NumericEvaluator = {
-          backend: evaluator.backend,
-          length: evaluator.length,
-          sample: (ms) => evaluator.sample(ms),
-          dispose() {
-            if (!owned.delete(tracked)) return;
-            evaluator.dispose();
-            activeEvaluators.delete(tracked);
-            evaluatorDisposals++;
-          },
-        };
-        owned.add(tracked);
-        activeEvaluators.add(tracked);
+  let runtimes = 0;
+  const createRuntime = vi.fn((): { runtime: WasmRuntime; dispose(): void } => {
+    const index = runtimes++;
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const live = new Set<number>();
+    let next = 0;
+    const kernel: WasmKernel = {
+      memory,
+      abi_version: () => WASM_ABI_VERSION,
+      ir_version: () => NUMERIC_IR_VERSION,
+      binary_version: () => NUMERIC_BINARY_VERSION,
+      easing_kinds: () => easingTable,
+      create() {
+        const handle = ++next;
+        live.add(handle);
+        activeEvaluators.add(`${index}:${handle}`);
         evaluatorCreates++;
-        return tracked;
+        return handle;
       },
+      sample(handle, ms) {
+        if (!live.has(handle)) throw 'STALE_HANDLE: freed plan';
+        new Float64Array(memory.buffer)[1] = Math.min(100, Math.max(0, ms / 10));
+      },
+      values_ptr: () => 8,
+      values_len: () => 1,
+      free(handle) {
+        if (!live.delete(handle)) throw 'STALE_HANDLE: freed plan';
+        activeEvaluators.delete(`${index}:${handle}`);
+        evaluatorDisposals++;
+      },
+    };
+    const runtime = createWasmRuntime(kernel);
+    activeRuntimes.add(runtime);
+    return {
+      runtime,
       dispose() {
-        if (disposed) return;
-        disposed = true;
-        evaluatorCountsAtRuntimeDisposal.push(owned.size);
-        for (const evaluator of owned) evaluator.dispose();
+        if (runtime.disposed) return;
+        evaluatorCountsAtRuntimeDisposal.push(live.size);
+        runtime.dispose();
         activeRuntimes.delete(runtime);
         runtimeDisposals++;
       },
     };
-    activeRuntimes.add(runtime);
-    return runtime;
   });
   return {
     createRuntime,
@@ -97,9 +105,9 @@ test('StrictMode effect ownership releases every compiled player and counted eva
   function EffectOwnedPlayer() {
     const transport = useTransport();
     useEffect(() => {
-      const runtime = counted.createRuntime();
+      const { runtime, dispose: disposeRuntime } = counted.createRuntime();
       const player = createCompiledPlayer(plan, {
-        backend: 'wasm', runtime, bindings: { x: binding },
+        engine: 'wasm', runtime, targets: { x: binding },
       });
       transport.root.add(player);
       activePlayers.add(player);
@@ -112,7 +120,7 @@ test('StrictMode effect ownership releases every compiled player and counted eva
         try {
           player.dispose();
         } finally {
-          runtime.dispose();
+          disposeRuntime();
           activePlayers.delete(player);
           lifecycle.push('cleanup');
         }
@@ -142,15 +150,16 @@ test('StrictMode effect ownership releases every compiled player and counted eva
   expect(current.transport).toBe(first.transport);
   expect(current.transport).toBeInstanceOf(CoreTransport);
   expect(current.transport.root).toBeInstanceOf(Timeline);
-  expect(current.transport.root.rootTransport).toBe(current.transport);
   expect(current.transport.root.items.map(({ item }) => item)).toEqual([current.player]);
   expect(current.transport.root.items[0].item).toBe(current.player);
   expect(current.player).not.toBe(first.player);
   expect(() => first.player.sampleAt(0)).toThrow(/disposed/);
-  expect(current.player.diagnostics.engine).toBe('js'); // This is a counted JS test double.
+  expect(current.player.engine).toBe('wasm'); // The real wrapper over a counted kernel double.
   expect(binding).not.toHaveBeenCalled();
 
   act(() => { driver.advance(500); });
+  // A transport released by the StrictMode cleanup claims its root again when it next renders.
+  expect(current.transport.root.rootTransport).toBe(current.transport);
   expect(binding).toHaveBeenCalledTimes(1);
   expect(binding.mock.calls[0][0]).toBe(50);
   expect(binding.mock.calls[0][1]?.transport).toBe(current.transport);
@@ -196,14 +205,14 @@ test('abandoned Suspense rendering never acquires an effect-owned runtime or eva
   function SuspendedOwner(): React.ReactNode {
     const transport = useTransport();
     useEffect(() => {
-      const runtime = counted.createRuntime();
-      const player = createCompiledPlayer(plan, { backend: 'wasm', runtime });
+      const { runtime, dispose: disposeRuntime } = counted.createRuntime();
+      const player = createCompiledPlayer(plan, { engine: 'wasm', runtime });
       transport.root.add(player);
       transport.play();
       return () => {
         transport.pause();
         transport.root.remove(player);
-        try { player.dispose(); } finally { runtime.dispose(); }
+        try { player.dispose(); } finally { disposeRuntime(); }
       };
     }, [transport]);
     renderAttempts++;

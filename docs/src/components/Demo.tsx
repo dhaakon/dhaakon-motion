@@ -35,7 +35,7 @@ export function Code({ children }: { children: string }) {
       <button onClick={copy} aria-live="polite">
         {status}
       </button>
-      <pre>
+      <pre tabIndex={0}>
         <code>{children}</code>
       </pre>
     </div>

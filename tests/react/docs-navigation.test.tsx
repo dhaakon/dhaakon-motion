@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { App } from '../../docs/src/App';
 import { navigate } from '../../docs/src/router';
 import { DemoViewport } from '../../docs/src/components/DemoViewport';
+import ApiPage from '../../docs/src/pages/ApiPage';
 
 const log = vi.hoisted(() => [] as string[]);
 vi.mock('../../docs/src/routes', () => ({ routes: [
@@ -24,7 +25,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 test('navigation mounts only the selected page and disposes it when leaving', () => {
   render(<App version="test"/>);
   expect(log).toEqual([]);
-  fireEvent.click(screen.getByRole('link', { name: 'Transport ↗' }));
+  fireEvent.click(screen.getByRole('link', { name: /^Transport\s*↗$/ }));
   expect(screen.getByText('Transport page')).toBeTruthy();
   expect(document.title).toBe('Transport — Dhaakon Motion');
   expect(log).toEqual(['mounted']);
@@ -74,4 +75,34 @@ test('continuous visuals require explicit start under reduced motion', () => {
   expect(view.queryByTestId('visual')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Start demo' }));
   expect(view.getByTestId('visual')).toBeTruthy();
+});
+
+test('the API page renders the generated reference, filters it, and reports a failed load', async () => {
+  const reference = {
+    package: '@dhaakon/motion', version: '9.9.9',
+    entries: [{ name: '@dhaakon/motion/react', source: 'src/react.tsx', summary: '', exports: [
+      { name: 'useTween', kind: 'function', value: true, signature: 'function useTween(from: number, to: number): UseTweenResult<number>', summary: 'Animate a value.', source: 'src/react.tsx:109' },
+      { name: 'TweenControls', kind: 'interface', value: false, signature: 'interface TweenControls<T>', summary: '', source: 'src/react.tsx:80', members: [{ name: 'seek', signature: 'seek(progress: number): void', summary: '`progress` is 0..1.' }] },
+    ] }],
+    assets: [{ name: '@dhaakon/motion/schemas/*', target: './schemas/*' }],
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => reference })));
+  const view = render(<ApiPage/>);
+  expect((await screen.findByTestId('api-totals')).textContent).toContain('9.9.9: 1 runtime exports and 1 types across 1 entry points');
+  expect(fetch).toHaveBeenCalledWith('/api-reference.json', expect.anything());
+  expect(view.container.querySelectorAll('.api-export')).toHaveLength(2);
+  expect(screen.getByText('function useTween(from: number, to: number): UseTweenResult<number>')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'src/react.tsx:109 ↗' }).getAttribute('href')).toBe('https://github.com/dhaakon/dhaakon-motion/blob/main/src/react.tsx#L109');
+  // A member name finds the type that declares it, and opens it.
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'SEEK' } });
+  const found = view.container.querySelectorAll('.api-export');
+  expect(found).toHaveLength(1);
+  expect(found[0].hasAttribute('open')).toBe(true);
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'nothing-like-this' } });
+  expect(screen.getByText('Nothing is exported under that name.')).toBeTruthy();
+  view.unmount();
+
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })));
+  render(<ApiPage/>);
+  expect((await screen.findByRole('alert')).textContent).toContain('HTTP 404');
 });

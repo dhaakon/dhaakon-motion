@@ -14,6 +14,10 @@ export async function launchBrowser() {
       '--no-sandbox',
       '--disable-dev-shm-usage',
       '--disable-background-networking',
+      // The profile is thrown away, so its cookie store needs no OS keyring. Without this,
+      // on a desktop session whose keyring is locked, every request waits for an unlock
+      // prompt nobody can see and the first navigation times out.
+      '--password-store=basic',
       '--autoplay-policy=no-user-gesture-required',
       '--use-angle=swiftshader',
       '--enable-unsafe-swiftshader',
@@ -74,22 +78,22 @@ export async function launchBrowser() {
           : entry.resolve(message.result);
       } else events.push(message);
     });
-    const send = (method, params = {}) =>
+    const send = (method, params = {}, timeout = 20_000) =>
       new Promise((resolve, reject) => {
         const id = ++serial;
         const timer = setTimeout(() => {
           pending.delete(id);
           reject(new Error(`CDP timeout: ${method}`));
-        }, 20_000);
+        }, timeout);
         pending.set(id, { resolve, reject, timer });
         ws.send(JSON.stringify({ id, method, params }));
       });
-    const evaluate = async (expression) => {
-      const result = await send('Runtime.evaluate', {
-        expression,
-        awaitPromise: true,
-        returnByValue: true,
-      });
+    const evaluate = async (expression, timeout) => {
+      const result = await send(
+        'Runtime.evaluate',
+        { expression, awaitPromise: true, returnByValue: true },
+        timeout,
+      );
       if (result.exceptionDetails)
         throw new Error(
           result.exceptionDetails.exception?.description ?? result.exceptionDetails.text,

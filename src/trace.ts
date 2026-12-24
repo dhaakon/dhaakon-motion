@@ -29,22 +29,38 @@ export function createTrace(options: { capacity?: number } = {}): Trace {
   const trace: Trace = {
     name: 'trace',
     entries: [],
-    onStateChange(next) { state = next; },
+    onStateChange(next) {
+      state = next;
+    },
     onTick(info: FrameInfo) {
       const now = wallNow();
       const durationMs = lastTickAt == null ? 0 : now - lastTickAt;
       lastTickAt = now;
       const cues = (info.cues ?? []).map((cue) => cue.name);
-      trace.entries.push({ tick: tickCount, time: info.time, frame: info.frame, rate: info.rate, state, cues, durationMs });
+      trace.entries.push({
+        tick: tickCount,
+        time: info.time,
+        frame: info.frame,
+        rate: info.rate,
+        state,
+        cues,
+        durationMs,
+      });
       if (trace.entries.length > capacity) trace.entries.splice(0, trace.entries.length - capacity);
       tickCount += 1;
     },
-    clear() { trace.entries.length = 0; tickCount = 0; lastTickAt = null; },
+    clear() {
+      trace.entries.length = 0;
+      tickCount = 0;
+      lastTickAt = null;
+    },
     toText() {
-      return trace.entries.map((entry) => {
-        const cues = entry.cues.length ? ` cues=[${entry.cues.join(', ')}]` : '';
-        return `#${entry.tick} t=${entry.time.toFixed(1)}ms f=${entry.frame} rate=${entry.rate} state=${entry.state}${cues}`;
-      }).join('\n');
+      return trace.entries
+        .map((entry) => {
+          const cues = entry.cues.length ? ` cues=[${entry.cues.join(', ')}]` : '';
+          return `#${entry.tick} t=${entry.time.toFixed(1)}ms f=${entry.frame} rate=${entry.rate} state=${entry.state}${cues}`;
+        })
+        .join('\n');
     },
   };
   return trace;

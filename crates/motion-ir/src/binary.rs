@@ -1,25 +1,17 @@
-//! Bounded, alignment-independent DHM1 reader. No unchecked casts or allocations
+//! Bounded, alignment-independent DHM2 reader. No unchecked casts or allocations
 //! based solely on untrusted lengths. Sampling never sees this creation format.
+//!
+//! The reader checks structure: lengths, counts, codes, remaining bytes and the
+//! aggregate budgets it needs before it allocates. What the numbers mean (ordering,
+//! ranges, unique ids, easing parameters) is checked once, by `Plan::validate`.
 
 use super::*;
 
-pub(crate) const EASING_KINDS: [&str; 15] = [
-    "linear",
-    "easeInQuad",
-    "easeOutQuad",
-    "easeInOutQuad",
-    "easeInCubic",
-    "easeOutCubic",
-    "easeInOutCubic",
-    "easeInQuart",
-    "easeOutQuart",
-    "easeInOutQuart",
-    "easeOutBack",
-    "dhaakon",
-    "cubicBezier",
-    "spring",
-    "steps",
-];
+const MAGIC_FAMILY: &[u8; 3] = b"DHM";
+const MAGIC_VERSION: u8 = b'2';
+/// Smallest possible track record: id length, one id byte, width, key count, repeat,
+/// delay, repeatDelay, direction, one time and one value.
+const MIN_TRACK_BYTES: usize = 4 + 1 + 4 + 4 + 4 + 8 + 8 + 1 + 8 + 8;
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -74,6 +66,7 @@ fn checked_product(left: usize, right: usize) -> Result<usize, Error> {
         .ok_or_else(|| Error::new("RESOURCE_LIMIT", "binary size overflow"))
 }
 
+/// Structural decode only: the caller validates the returned plan.
 pub(crate) fn decode(bytes: &[u8]) -> Result<Plan, Error> {
     if bytes.len() > MAX_BINARY_BYTES {
         return Err(Error::new(
@@ -82,24 +75,25 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Plan, Error> {
         ));
     }
     let mut reader = Reader { bytes, position: 0 };
-    if reader.take(4)? != b"DHM1" {
-        return Err(reader.error("expected DHM1 magic"));
+    let magic = reader.take(4)?;
+    if &magic[..3] != MAGIC_FAMILY {
+        return Err(reader.error("expected DHM2 magic"));
     }
-    if reader.u32()? != VERSION {
+    let version = reader.u32()?;
+    // A descriptor from another format version is a version error, not a malformed one.
+    if magic[3] != MAGIC_VERSION || version != BINARY_VERSION {
         return Err(Error::new(
             "VERSION_MISMATCH",
-            "numeric binary version must be 1",
+            format!("numeric binary version must be {BINARY_VERSION}"),
         ));
     }
     let count = reader.u32()? as usize;
     if count > MAX_TRACKS {
         return Err(Error::new("RESOURCE_LIMIT", "too many binary tracks"));
     }
-    // Each smallest valid track needs an ID byte, fixed headers, one time and value.
-    // Reject count-only / undersized payloads before reserving track or ID storage.
-    reader.require(checked_product(count, 42)?)?;
+    // Reject count-only / undersized payloads before reserving track storage.
+    reader.require(checked_product(count, MIN_TRACK_BYTES)?)?;
     let mut tracks = Vec::with_capacity(count);
-    let mut ids = HashSet::with_capacity(count);
     let mut key_scalars = 0;
     let mut output_scalars = 0;
 
@@ -110,9 +104,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Plan, Error> {
         }
         let id = std::str::from_utf8(reader.take(id_len)?)
             .map_err(|_| reader.error("ID is not valid UTF-8"))?;
-        if !ids.insert(id) {
-            return Err(reader.error("duplicate track ID"));
-        }
         let width = reader.u32()? as usize;
         let keys = reader.u32()? as usize;
         if width == 0 || width > MAX_WIDTH || keys == 0 || keys > MAX_KEYS {
@@ -128,10 +119,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Plan, Error> {
             ));
         }
         let repeat = reader.i32()?;
+        let delay = reader.f64()?;
         let repeat_delay = reader.f64()?;
-        if !(-1..=MAX_REPEAT).contains(&repeat) || !bounded(repeat_delay, 0.0, MAX_TIME) {
-            return Err(reader.error("invalid repeat or repeatDelay"));
-        }
         let direction = match reader.u8()? {
             0 => Direction::Normal,
             1 => Direction::Reverse,
@@ -144,42 +133,23 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Plan, Error> {
         reader.require(checked_sum(numeric_bytes, easing_headers)?)?;
         let mut times = Vec::with_capacity(keys);
         for _ in 0..keys {
-            let time = reader.f64()?;
-            if !bounded(time, 0.0, MAX_TIME)
-                || times.last().is_some_and(|&previous| previous > time)
-            {
-                return Err(
-                    reader.error("times must be finite, nondecreasing and in 0..1e12 milliseconds")
-                );
-            }
-            times.push(time);
+            times.push(reader.f64()?);
         }
         let mut values = Vec::with_capacity(keys);
         for _ in 0..keys {
             let mut value = Vec::with_capacity(width);
             for _ in 0..width {
-                let number = reader.f64()?;
-                if !bounded(number, -MAX_VALUE, MAX_VALUE) {
-                    return Err(reader.error("invalid numeric value"));
-                }
-                value.push(number);
+                value.push(reader.f64()?);
             }
             values.push(value);
         }
         let mut easings = Vec::with_capacity(keys - 1);
         for _ in 1..keys {
-            let code = reader.u8()? as usize;
-            let arg_count = reader.u8()? as usize;
-            let kind = EASING_KINDS
-                .get(code)
-                .ok_or_else(|| reader.error("unknown easing code"))?;
-            let expected = match code {
-                12 => 4,
-                13 => 3,
-                14 => 2,
-                _ => 0,
-            };
-            if arg_count != expected {
+            let code = reader.u8()?;
+            let arg_count = usize::from(reader.u8()?);
+            let kind =
+                EasingKind::from_code(code).ok_or_else(|| reader.error("unknown easing code"))?;
+            if arg_count != kind.arg_count() {
                 return Err(reader.error("easing argument count does not match kind"));
             }
             reader.require(checked_product(arg_count, 8)?)?;
@@ -187,15 +157,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Plan, Error> {
             for _ in 0..arg_count {
                 args.push(reader.f64()?);
             }
-            let easing = Easing {
-                kind: (*kind).into(),
-                args,
-            };
-            easing.validate()?;
-            easings.push(easing);
+            easings.push(Easing { kind, args });
         }
         tracks.push(Track {
             id: id.into(),
+            delay,
             times,
             values,
             easings,
@@ -207,24 +173,32 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Plan, Error> {
     if reader.position != bytes.len() {
         return Err(reader.error("trailing bytes after numeric descriptor"));
     }
-    // Share the semantic contract with JSON and directly constructed native plans.
-    let plan = Plan {
+    Ok(Plan {
         version: VERSION,
         tracks,
-    };
-    plan.validate()?;
-    Ok(plan)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn easing(kind: EasingKind) -> Easing {
+        let args = match kind {
+            EasingKind::CubicBezier => vec![0.16, 1.0, 0.3, 1.0],
+            EasingKind::Spring => vec![170.0, 26.0, 1.0],
+            EasingKind::Steps => vec![4.0, 1.0],
+            _ => vec![],
+        };
+        Easing { kind, args }
+    }
+
     fn fixture() -> Plan {
         Plan {
             version: VERSION,
             tracks: vec![Track {
                 id: "x".into(),
+                delay: 12.5,
                 times: vec![0.0, 5.0, 5.0, 10.0],
                 values: vec![
                     vec![0.0, -2.0],
@@ -233,18 +207,9 @@ mod tests {
                     vec![10.0, 20.0],
                 ],
                 easings: vec![
-                    Easing {
-                        kind: "linear".into(),
-                        args: vec![],
-                    },
-                    Easing {
-                        kind: "steps".into(),
-                        args: vec![4.0, 1.0],
-                    },
-                    Easing {
-                        kind: "spring".into(),
-                        args: vec![170.0, 26.0, 1.0],
-                    },
+                    easing(EasingKind::Linear),
+                    easing(EasingKind::Steps),
+                    easing(EasingKind::Spring),
                 ],
                 repeat: -1,
                 repeat_delay: 0.25,
@@ -254,8 +219,8 @@ mod tests {
     }
 
     fn encode(plan: &Plan) -> Vec<u8> {
-        let mut bytes = b"DHM1".to_vec();
-        bytes.extend(plan.version.to_le_bytes());
+        let mut bytes = b"DHM2".to_vec();
+        bytes.extend(BINARY_VERSION.to_le_bytes());
         bytes.extend((plan.tracks.len() as u32).to_le_bytes());
         for track in &plan.tracks {
             bytes.extend((track.id.len() as u32).to_le_bytes());
@@ -263,6 +228,7 @@ mod tests {
             bytes.extend((track.values[0].len() as u32).to_le_bytes());
             bytes.extend((track.times.len() as u32).to_le_bytes());
             bytes.extend(track.repeat.to_le_bytes());
+            bytes.extend(track.delay.to_le_bytes());
             bytes.extend(track.repeat_delay.to_le_bytes());
             bytes.push(match track.direction {
                 Direction::Normal => 0,
@@ -279,12 +245,7 @@ mod tests {
                 }
             }
             for curve in &track.easings {
-                bytes.push(
-                    EASING_KINDS
-                        .iter()
-                        .position(|kind| *kind == curve.kind)
-                        .unwrap() as u8,
-                );
+                bytes.push(curve.kind.code());
                 bytes.push(curve.args.len() as u8);
                 for arg in &curve.args {
                     bytes.extend(arg.to_le_bytes());
@@ -295,42 +256,35 @@ mod tests {
     }
 
     #[test]
-    fn binary_roundtrip_matches_json_for_all_codes_and_directions() {
+    fn binary_roundtrip_preserves_every_code_direction_and_field() {
         let mut plan = fixture();
-        for (index, kind) in EASING_KINDS.into_iter().enumerate() {
-            let args = match kind {
-                "cubicBezier" => vec![0.16, 1.0, 0.3, 1.0],
-                "spring" => vec![170.0, 26.0, 1.0],
-                "steps" => vec![4.0, 1.0],
-                _ => vec![],
-            };
+        for (index, kind) in EasingKind::ALL.iter().copied().enumerate() {
             let mut track = plan.tracks[0].clone();
             track.id = format!("曲線-{index}");
+            track.delay = index as f64;
             track.direction = [
                 Direction::Normal,
                 Direction::Reverse,
                 Direction::Alternate,
                 Direction::AlternateReverse,
             ][index % 4];
-            track.easings = vec![
-                Easing {
-                    kind: kind.into(),
-                    args
-                };
-                3
-            ];
+            track.easings = vec![easing(kind); 3];
             plan.tracks.push(track);
         }
         let decoded = Plan::from_bytes(&encode(&plan)).unwrap();
-        assert_eq!(
-            serde_json::to_value(decoded).unwrap(),
-            serde_json::to_value(plan).unwrap()
-        );
+        assert_eq!(format!("{:?}", decoded.plan()), format!("{plan:?}"));
+        assert_eq!(decoded.shape().output_scalars, 2 * plan.tracks.len());
         let empty = Plan {
             version: VERSION,
             tracks: vec![],
         };
-        assert!(Plan::from_bytes(&encode(&empty)).unwrap().tracks.is_empty());
+        assert!(
+            Plan::from_bytes(&encode(&empty))
+                .unwrap()
+                .plan()
+                .tracks
+                .is_empty()
+        );
     }
 
     #[test]
@@ -350,9 +304,9 @@ mod tests {
     #[test]
     fn malformed_headers_counts_codes_and_utf8_are_rejected() {
         let bytes = encode(&fixture());
+        assert_eq!(bytes.len(), 188);
         for (offset, replacement) in [
             (0, b"BAD!".as_slice()),
-            (4, &2u32.to_le_bytes()),
             (8, &u32::MAX.to_le_bytes()),
             (12, &u32::MAX.to_le_bytes()),
             (16, &[255]),
@@ -360,9 +314,10 @@ mod tests {
             (21, &u32::MAX.to_le_bytes()),
             (25, &(-2i32).to_le_bytes()),
             (29, &f64::NAN.to_le_bytes()),
-            (37, &[4]),
-            (134, &[255]),
-            (135, &[255]),
+            (37, &f64::NAN.to_le_bytes()),
+            (45, &[4]),
+            (142, &[255]),
+            (143, &[255]),
         ] {
             let mut corrupt = bytes.clone();
             corrupt[offset..offset + replacement.len()].copy_from_slice(replacement);
@@ -374,11 +329,36 @@ mod tests {
         let mut duplicate = fixture();
         duplicate.tracks.push(duplicate.tracks[0].clone());
         assert!(Plan::from_bytes(&encode(&duplicate)).is_err());
-        let mut no_payload = b"DHM1".to_vec();
-        no_payload.extend(VERSION.to_le_bytes());
+        let mut no_payload = b"DHM2".to_vec();
+        no_payload.extend(BINARY_VERSION.to_le_bytes());
         no_payload.extend((MAX_TRACKS as u32).to_le_bytes());
         assert!(Plan::from_bytes(&no_payload).is_err());
         assert!(Plan::from_bytes(&vec![0; MAX_BINARY_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn other_format_versions_are_version_errors_not_malformed_input() {
+        let bytes = encode(&fixture());
+        let mut old_magic = bytes.clone();
+        old_magic[3] = b'1';
+        assert_eq!(
+            Plan::from_bytes(&old_magic).unwrap_err().code,
+            "VERSION_MISMATCH"
+        );
+        for version in [1u32, 3] {
+            let mut other = bytes.clone();
+            other[4..8].copy_from_slice(&version.to_le_bytes());
+            assert_eq!(
+                Plan::from_bytes(&other).unwrap_err().code,
+                "VERSION_MISMATCH"
+            );
+        }
+        let mut foreign = bytes;
+        foreign[..4].copy_from_slice(b"RIFF");
+        assert_eq!(
+            Plan::from_bytes(&foreign).unwrap_err().code,
+            "INVALID_BINARY"
+        );
     }
 
     #[test]
@@ -391,6 +371,9 @@ mod tests {
             let mut invalid = fixture();
             invalid.tracks[0].times[1] = time;
             assert!(Plan::from_bytes(&encode(&invalid)).is_err());
+            let mut invalid = fixture();
+            invalid.tracks[0].delay = time;
+            assert!(Plan::from_bytes(&encode(&invalid)).is_err());
         }
         for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, MAX_VALUE * 2.0] {
             let mut invalid = fixture();
@@ -400,6 +383,12 @@ mod tests {
         let mut unsorted = fixture();
         unsorted.tracks[0].times[1] = 6.0;
         assert!(Plan::from_bytes(&encode(&unsorted)).is_err());
+        let mut steps = fixture();
+        steps.tracks[0].easings[1].args[0] = 1.5;
+        assert_eq!(
+            Plan::from_bytes(&encode(&steps)).unwrap_err().code,
+            "INVALID_TRACK"
+        );
     }
 
     #[test]

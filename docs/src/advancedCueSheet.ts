@@ -53,7 +53,7 @@ function track(target: CueTarget, beats: Beat[]): TrackSheetItem {
   return { type: 'track', name: target, target, at: '0f', keyframes };
 }
 export const advancedCueSheet: CueSheet = {
-  $schema: 'dhaakon-motion/cue-sheet/1',
+  $schema: 'dhaakon-motion/cue-sheet/2',
   name: 'INK / SIGNAL — FIVE ACTS',
   frameRate: CUE_FPS,
   markers: [

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { compileTracks, createCompiledPlayer } from '@dhaakon/motion/compiled';
+import { numericPlanOf } from '../../src/backends/internal';
 import {
   createScoreInputs,
   SCORE_ACTS,
@@ -15,10 +16,11 @@ describe('Rust experimental authored SVG score', () => {
     const plan = compileTracks(inputs, { requirePortable: true });
     expect(plan.portable).toBe(true);
     expect(plan.diagnostics).toEqual([]);
-    expect(plan.ir.tracks).toHaveLength(20);
+    const numeric = numericPlanOf(plan);
+    expect(numeric.tracks).toHaveLength(20);
     expect(plan.totalDuration).toBe(12_000);
     expect(
-      plan.ir.tracks.flatMap((track) => track.easings).some((easing) => easing.kind === 'steps'),
+      numeric.tracks.flatMap((track) => track.easings).some((easing) => easing.kind === 'steps'),
     ).toBe(true);
     expect(inputs.find(({ id }) => id === 'logoStroke')?.keyframes[0].value).toHaveProperty(
       'width',
@@ -59,7 +61,7 @@ describe('Rust experimental authored SVG score', () => {
         const frame = (index * 137) % SCORE_FRAMES;
         expect(capture(frame)).toEqual(expected[frame]);
       }
-      expect(player.diagnostics.engine).toBe('js');
+      expect(player.engine).toBe('js');
     } finally {
       player.dispose();
     }

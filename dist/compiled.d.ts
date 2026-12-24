@@ -1,112 +1,163 @@
-import { Direction, MotionValueShape, TrackOptions, TimelineItem, RenderContext } from '@dhaakon/motion';
+import { MotionValueShape, TrackOptions, TimelineItem, RenderContext, FillMode } from '@dhaakon/motion';
 
-/** Private interchange contract. Creation/editing only; never serialized per frame. */
-interface NumericCurve {
-    kind: string;
-    args: readonly number[];
-}
-interface NumericTrack {
-    id: string;
-    times: readonly number[];
-    values: readonly (readonly number[])[];
-    easings: readonly NumericCurve[];
-    /** -1 represents infinite repeat without nonfinite JSON. */
-    repeat: number;
-    repeatDelay: number;
-    direction: Direction;
-}
-interface NumericPlan {
-    version: 1;
-    tracks: readonly NumericTrack[];
-}
-declare const NUMERIC_IR_VERSION = 1;
-declare const numericLimits: Readonly<{
-    tracks: 100000;
-    keys: 4096;
-    width: 64;
-    scalars: 4000000;
-    output: 1000000;
-}>;
-/** Validate at the trust boundary, including budgets before allocating output storage. */
-declare function validateNumericPlan(plan: NumericPlan): number;
-interface NumericEvaluator {
-    readonly backend: 'js' | 'wasm';
-    readonly length: number;
-    /** Borrowed internal view, valid until next sample/create/free. Hosts must copy before callbacks. */
-    sample(ms: number): Float64Array;
-    dispose(): void;
-}
-declare function createJsEvaluator(plan: NumericPlan): NumericEvaluator;
-
-/** Shape of the generated wasm-bindgen module; module initialization stays explicit. */
-interface MotionWasmBindings {
-    version(): number;
-    create(json: string): number;
-    create_binary?(bytes: Uint8Array): number;
-    sample(handle: number, ms: number): void;
-    values_ptr(handle: number): number;
-    values_len(handle: number): number;
-    free(handle: number): void;
-}
-interface WasmRuntime {
-    readonly backend: 'wasm';
-    readonly abiVersion: 1;
-    createEvaluator(plan: NumericPlan): NumericEvaluator;
-    /** Terminal runtime cleanup. A new runtime is needed after this call. */
-    dispose(): void;
-}
-/** No global registry, fetch, worker, clock or browser access at module import time. */
-declare function createWasmRuntime(bindings: MotionWasmBindings, memory: WebAssembly.Memory): WasmRuntime;
 /**
- * Application-controlled async boundary. Return an initialized generated module and memory.
- * Supports browser URLs, precompiled modules, bytes, SSR and CJS without guessing asset URLs.
- * Loader failures reject; callers can deliberately retain JS, never replay a partially sampled frame.
+ * Anything the kernel can be instantiated from: a URL, bytes, a `Response` or a compiled
+ * `WebAssembly.Module`. Omit it to use the binary shipped in the package.
+ * @experimental Part of the experimental compiled engine.
  */
-declare function loadWasmRuntime(load: () => Promise<{
-    bindings: MotionWasmBindings;
-    memory: WebAssembly.Memory;
-}>): Promise<WasmRuntime>;
+type WasmSource = string | URL | Request | Response | ArrayBuffer | ArrayBufferView | WebAssembly.Module | Promise<Response | ArrayBuffer | ArrayBufferView | WebAssembly.Module>;
+/**
+ * A loaded Wasm kernel that compiled players can run on. Get one from `loadWasmRuntime()`,
+ * pass it to `createCompiledPlayer(plan, { runtime })`, and call `dispose()` when its
+ * owner goes away; that releases every player still running on it.
+ * @experimental Part of the experimental compiled engine.
+ */
+interface WasmRuntime {
+    /** True once `dispose()` has been called. A disposed runtime cannot create players. */
+    readonly disposed: boolean;
+    /** Release every plan this runtime created. Idempotent. */
+    dispose(): void;
+}
+/**
+ * Load the Rust/Wasm kernel and return a runtime for `createCompiledPlayer`.
+ *
+ * With no argument the binary shipped in the package is used: fetched beside its loader
+ * in a browser (bundlers that understand `new URL(..., import.meta.url)` emit it as an
+ * asset), read from disk in Node. Pass a URL, bytes, a `Response` or a
+ * `WebAssembly.Module` when the host has to supply it, for example under a bundler that
+ * does not emit the asset or on a platform that imports `.wasm` modules itself.
+ *
+ * A page or realm has one kernel instance; every runtime shares it and its limit of 256
+ * live plans. Nothing is fetched or instantiated until this is called. Rejects with a
+ * `MotionWasmError` (`LOAD_FAILED` or `ABI_MISMATCH`); the JavaScript engines keep working.
+ * @experimental Part of the experimental compiled engine.
+ */
+declare function loadWasmRuntime(source?: WasmSource): Promise<WasmRuntime>;
 
-interface CompiledTrackInput<T extends MotionValueShape = MotionValueShape> extends Omit<TrackOptions<T>, 'apply' | 'target'> {
+/**
+ * One track of a compiled group: a `Track` description as plain data, plus the `id` its
+ * values are read and delivered by. Everything `Track` accepts is accepted here except
+ * `apply`/`target` (give setters to the player as `targets`) and `fill` (a group is one
+ * timeline item, so `fill` belongs to the player).
+ * @experimental Part of the experimental compiled engine.
+ */
+interface CompiledTrackInput<T extends MotionValueShape = MotionValueShape> extends Omit<TrackOptions<T>, 'apply' | 'target' | 'fill'> {
     id: string;
 }
+/**
+ * Why something did not run on the engine it could have. `id` is a track id, or `'*'`
+ * for a note about the whole group.
+ * @experimental Part of the experimental compiled engine.
+ */
 interface CompileDiagnostic {
     readonly id: string;
     readonly reason: string;
 }
+/**
+ * An immutable compiled group, made by `compileTracks` and played by `createCompiledPlayer`.
+ * @experimental Part of the experimental compiled engine.
+ */
 interface CompiledPlan {
-    readonly version: 1;
+    /** True when every track compiled to numbers. Only a portable plan can run on the compiled JS or Wasm engine. */
     readonly portable: boolean;
+    /** One entry per track that needs ordinary `Track` execution, with the reason. Empty when `portable`. */
     readonly diagnostics: readonly CompileDiagnostic[];
-    readonly ir: NumericPlan;
-    /** Detached authoring data, preserving frame literals and easing descriptors. */
+    /** Detached, frozen copies of the inputs, preserving frame literals and easing descriptions. Recompilable. */
     readonly authored: readonly CompiledTrackInput[];
+    /** The longest track's total duration, including delay and repeats. `Infinity` if any track repeats forever. */
     readonly totalDuration: number;
 }
-/** Explicit immutable compilation, never a silent conversion of mutable live Tween/Timeline objects. */
+/**
+ * Compile track descriptions into an immutable plan.
+ *
+ * Throws, naming the track, for anything `new Track(...)` would also reject (invalid
+ * times, `repeat`, `delay`, `repeatDelay`, easing) and for input a plan cannot hold
+ * (missing or duplicate ids, unknown options, values that are not plain data).
+ * A track that `Track` can play but numbers cannot express (a function easing, a
+ * discrete value, a shape that changes between keys, a numeric limit) does not throw:
+ * it is listed in `diagnostics`, `portable` is false, and the player runs the whole
+ * group on ordinary `Track` objects. Pass `requirePortable` to throw instead.
+ *
+ * Frame and timecode literals are resolved here, once, at each track's `frameRate`
+ * (default 60 fps, or 29.97 drop-frame if any literal uses `;`). A containing timeline
+ * does not rebind them.
+ * @experimental Part of the experimental compiled engine.
+ */
 declare function compileTracks(inputs: readonly CompiledTrackInput[], options?: {
     requirePortable?: boolean;
 }): CompiledPlan;
+/**
+ * Which evaluator a player runs on: the Rust kernel (`'wasm'`), the compiled JavaScript
+ * evaluator (`'js'`), or ordinary `Track` objects (`'host'`) when the plan is not portable.
+ * @experimental Part of the experimental compiled engine.
+ */
+type CompiledEngine = 'wasm' | 'js' | 'host';
+/**
+ * @experimental Part of the experimental compiled engine.
+ */
 interface CompiledPlayerOptions {
-    backend?: 'js' | 'wasm' | 'auto';
+    /**
+     * `'auto'` (the default) uses the Wasm kernel when a `runtime` is given and the plan is
+     * portable, and compiled JavaScript otherwise; if the kernel cannot create the plan it
+     * falls back to JavaScript and says why in `diagnostics`. `'wasm'` throws instead of
+     * falling back. `'js'` never uses the kernel.
+     */
+    engine?: 'auto' | 'js' | 'wasm';
+    /** A runtime from `loadWasmRuntime()`. It stays yours: disposing the player does not dispose it. */
     runtime?: WasmRuntime;
-    bindings?: Readonly<Record<string, (value: MotionValueShape, context?: RenderContext) => void>>;
+    /** Setters by track id, called in authored track order after the whole group has been sampled. */
+    targets?: Readonly<Record<string, (value: MotionValueShape, context?: RenderContext) => void>>;
+    /** What a containing timeline writes outside the group's range. Default `'both'`. */
+    fill?: FillMode;
+    name?: string;
 }
+/**
+ * A compiled group as one timeline item: add it to a `Timeline`, or call `sampleAt` yourself.
+ * @experimental Part of the experimental compiled engine.
+ */
 interface CompiledPlayer extends TimelineItem {
-    readonly diagnostics: {
-        readonly engine: 'js' | 'wasm' | 'js-host';
-        readonly reasons: readonly CompileDiagnostic[];
-    };
-    /** Synchronous sampling, copying results out of Wasm before any host callback. */
+    readonly kind: 'compiled';
+    /** The evaluator selected when the player was created. It never changes afterwards. */
+    readonly engine: CompiledEngine;
+    /**
+     * Why the group is not on a faster engine: the plan's own diagnostics, plus a `'*'`
+     * entry if a supplied runtime was not used. Empty when nothing was given up.
+     */
+    readonly diagnostics: readonly CompileDiagnostic[];
+    /** Sample every track at `ms`, then call the targets. Synchronous. */
     sampleAt(ms: number, context?: RenderContext): void;
+    /**
+     * The most recently sampled value of a track; its first keyframe's value before the
+     * first sample; `undefined` for an unknown id or after `dispose()`. Values are plain
+     * and yours to mutate: a sample never hands out an object it will reuse.
+     */
     get(id: string): MotionValueShape | undefined;
-    /** Terminal for this explicitly owned compiled player; legacy Transport.dispose stays reusable. */
+    /** Release the player's evaluator. Terminal and idempotent; a `Transport` that drove it is unaffected. */
     dispose(): void;
 }
+/**
+ * Create a player for a compiled plan.
+ * @experimental Part of the experimental compiled engine.
+ */
 declare function createCompiledPlayer(plan: CompiledPlan, options?: CompiledPlayerOptions): CompiledPlayer;
 
-declare const NUMERIC_BINARY_VERSION = 1;
-/** Creation-time DHM1 little-endian wire data. No JSON/string conversion in Wasm sampling. */
-declare function encodeNumericPlan(plan: NumericPlan): Uint8Array;
+/**
+ * Why a Wasm call failed. Codes in upper snake case come from the Rust kernel;
+ * `ABI_MISMATCH`, `LOAD_FAILED`, `TRAP`, `INVALID_OUTPUT` and `UNKNOWN` are raised by this wrapper.
+ * @experimental Part of the experimental compiled engine.
+ */
+type MotionWasmErrorCode = 'ABI_MISMATCH' | 'LOAD_FAILED' | 'TRAP' | 'INVALID_OUTPUT' | 'RESOURCE_LIMIT' | 'VERSION_MISMATCH' | 'INVALID_BINARY' | 'INVALID_TRACK' | 'INVALID_TIME' | 'STALE_HANDLE' | 'REENTRANT_CALL' | 'UNKNOWN';
+/**
+ * Every failure that crosses the Wasm boundary: a coded kernel error, a trap
+ * (`code: 'TRAP'`, for example when the instance runs out of memory), a loader
+ * failure or a kernel that does not match this package. The original value is `cause`.
+ * @experimental Part of the experimental compiled engine.
+ */
+declare class MotionWasmError extends Error {
+    readonly code: MotionWasmErrorCode;
+    constructor(code: MotionWasmErrorCode, message: string, options?: {
+        cause?: unknown;
+    });
+}
 
-export { type CompileDiagnostic, type CompiledPlan, type CompiledPlayer, type CompiledPlayerOptions, type CompiledTrackInput, type MotionWasmBindings, NUMERIC_BINARY_VERSION, NUMERIC_IR_VERSION, type NumericCurve, type NumericEvaluator, type NumericPlan, type NumericTrack, type WasmRuntime, compileTracks, createCompiledPlayer, createJsEvaluator, createWasmRuntime, encodeNumericPlan, loadWasmRuntime, numericLimits, validateNumericPlan };
+export { type CompileDiagnostic, type CompiledEngine, type CompiledPlan, type CompiledPlayer, type CompiledPlayerOptions, type CompiledTrackInput, MotionWasmError, type MotionWasmErrorCode, type WasmRuntime, type WasmSource, compileTracks, createCompiledPlayer, loadWasmRuntime };

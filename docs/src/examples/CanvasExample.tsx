@@ -5,7 +5,7 @@ import { useMotionValue } from '@dhaakon/motion/react';
 
 function CanvasSignalExample() {
   const canvas = useRef<HTMLCanvasElement | null>(null);
-  const signal = useMotionValue<number>(0);
+  const signal = useMotionValue(0);
   const animation = useRef<Tween<number> | null>(null);
   const size = useRef({ width: 1, height: 1, ratio: 1 });
   const measure = () => {
@@ -75,7 +75,7 @@ function CanvasSignalExample() {
       duration: 2400,
       easing: 'linear',
       repeat: Infinity,
-      yoyo: true,
+      direction: 'alternate',
     });
   };
   useEffect(() => {
@@ -116,9 +116,9 @@ function SignalCanvas() {
       duration: 2400,
       easing: 'linear',
       repeat: Infinity,
-      yoyo: true
+      direction: 'alternate'
     });
-    return () => tween.cancel();
+    return () => { tween.cancel(); };
   }, [signal]);
 
   return <canvas ref={canvas} />;

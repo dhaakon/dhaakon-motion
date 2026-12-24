@@ -1,4 +1,4 @@
-import { T as Transport } from './transport-BfypQYnz.js';
+import { T as Transport } from './transport-lUODtKWE.js';
 
 interface MountInspectorOptions {
     container?: HTMLElement;
