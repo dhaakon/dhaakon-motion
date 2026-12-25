@@ -69,7 +69,9 @@ the binary contains no path from the machine that built it (dependency sources
 appear as `/cargo/registry/...`, the standard library as `/rustc/<commit>/...`) and
 the bytes do not depend on where the repository is checked out. The build script
 fails if the binary it produced contains a build-machine path, and `verify:wasm`
-checks the committed one.
+checks the committed one. It also passes `--remove-producers-section`: that section
+names the commit that was checked out when wasm-bindgen was compiled inside this
+repository, so two machines with the same pinned tools wrote different bytes.
 
 This is kernel provenance, not visual or export provenance.
 

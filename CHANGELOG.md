@@ -344,9 +344,9 @@ it. See `docs/COMPILED-ENGINE.md` for the full table of changes.
   time it did.
 - **Packaging.** `./wasm/*` is replaced by `@dhaakon/motion/wasm` (a loader with a Node condition),
   `./wasm/motion_wasm_bg.wasm` and `./wasm/manifest.json`. One 69 kB binary ships instead of two
-  copies of a 183 kB one. The binary no longer embeds the build machine's paths, and
-  `npm run verify:wasm` (part of `npm run check`) proves the committed binary was built from the
-  committed Rust source.
+  copies of a 183 kB one. The binary no longer embeds the build machine's paths or the commit its
+  tools were compiled at, and `npm run verify:wasm` (part of `npm run check`) proves the committed
+  binary was built from the committed Rust source.
 - Numeric IR, binary format (`DHM2`) and Wasm ABI are version 2; version 1 descriptors are rejected.
 
 ### Devtools

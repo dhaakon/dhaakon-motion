@@ -68,11 +68,22 @@ export function hashArtifacts(base = root) {
  * The exact build commands, with machine paths as placeholders. No absolute path from the
  * build machine may reach the binary: registry sources are remapped to `/cargo` and the
  * workspace to `/motion`, so the bytes do not depend on where the repository is checked out.
+ * The `producers` section is left out for the same reason: wasm-bindgen is compiled inside this
+ * repository and writes the commit that was checked out at the time into it.
  */
 export const recipe = Object.freeze({
   cargo: ['build', '--locked', '--release', '--target', wasmTarget, '-p', 'motion-wasm'],
   rustflags: ['--remap-path-prefix=<ROOT>=/motion', '--remap-path-prefix=<CARGO_HOME>=/cargo'],
-  bindgen: ['<INPUT>', '--target', 'web', '--out-dir', '<OUT>', '--out-name', 'motion_wasm'],
+  bindgen: [
+    '<INPUT>',
+    '--target',
+    'web',
+    '--remove-producers-section',
+    '--out-dir',
+    '<OUT>',
+    '--out-name',
+    'motion_wasm',
+  ],
 });
 
 /** Environment for the Wasm build. The later remap wins where both prefixes match. */

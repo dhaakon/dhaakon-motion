@@ -25,6 +25,7 @@
       "<INPUT>",
       "--target",
       "web",
+      "--remove-producers-section",
       "--out-dir",
       "<OUT>",
       "--out-name",
@@ -55,8 +56,8 @@
       "sha256": "838e980651c09e3bceea17d124c215244dd963ab5e57fe52231e355b5ede05f8"
     },
     "wasm/motion_wasm_bg.wasm": {
-      "bytes": 69362,
-      "sha256": "9696620e0ce5065811d2dc4267732e177fbd1e8a157fdbb76cb1e29ddf3ebb51"
+      "bytes": 69236,
+      "sha256": "caad297499f0afcb3b5652449b17848f9173bd3b3880799c0a0b5ac66cc538bc"
     },
     "wasm/motion_wasm_bg.wasm.d.ts": {
       "bytes": 876,
